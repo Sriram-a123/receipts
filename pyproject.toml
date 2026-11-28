@@ -1,0 +1,29 @@
+# Receipts: a pull-request checker whose every claim is backed by a run.
+# Python package layout: the code is in src/receipts, the proof tools in proof/,
+# the tests in tests/. Dependencies are added only when a step needs them.
+
+[project]
+name = "receipts"
+version = "0.1.0"
+description = "Checks a pull request and posts one comment in which every line is backed by a run."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8.4", "ruff>=0.12"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/receipts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"

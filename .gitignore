@@ -1,0 +1,12 @@
+# Python build and cache output
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+# Local-only files: never committed
+.env
+.DS_Store

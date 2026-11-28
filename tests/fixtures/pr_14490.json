@@ -1,0 +1,24 @@
+{
+ "number": 14490,
+ "title": "Fix DoS through double compressioon",
+ "created_at": "2026-11-26T23:57:02Z",
+ "merged_at": "2026-11-27T01:11:49Z",
+ "merge_commit_sha": "5d49a2be5082ff33c79b26a7be8055c6255dd4fc",
+ "user": {
+  "type": "User"
+ },
+ "base": {
+  "sha": "791283344186c2f3eeae6f27f7278089d4611990"
+ },
+ "head": {
+  "sha": "016b098534660f2de4c74584ead868ca3149a571"
+ },
+ "labels": [
+  {
+   "name": "bot:chronographer:skip"
+  },
+  {
+   "name": "backport:skip"
+  }
+ ]
+}
