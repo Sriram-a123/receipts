@@ -109,3 +109,20 @@ def test_many_failures_with_one_error_are_one_entry(tmp_path):
     assert "155 tests with one error, for example" in body
     assert "error: `TypeError: Unsupported type for last_modified: &lt;class 'float'&gt;`" in body
     assert "passed 0 of 3 reruns on the new code; 2 of 2 on the old code; runs the changed code" in body
+
+
+def test_trial_period_misses_are_named(tmp_path):
+    """A left-out test that failed, failed again on the new code and passed on the old code is a miss."""
+    run_dir = _run_dir(tmp_path, FIXTURES / "sample_last_modified" / "junit.xml", [])
+    choice = json.loads((run_dir / "choice.json").read_text())
+    choice["targets"] = {"tests/test_web_response.py::test_last_modified_initial": ["runs x"]}
+    (run_dir / "choice.json").write_text(json.dumps(choice))
+    shutil.copyfile(FIXTURES / "broken_setter" / "junit.xml", run_dir / "full.xml")
+    misses = [
+        {"test": "tests/test_web_response.py::test_last_modified_timestamp", "miss": True},
+        {"test": "tests/test_web_response.py::test_last_modified_reset", "miss": False},
+    ]
+    (run_dir / "misses.json").write_text(json.dumps({"checked": True, "misses": misses}))
+    body = render(load_run(run_dir), run_url=URL, head_sha="abc1234")
+    assert "**Trial period: 1 miss(es).**" in body
+    assert "`tests/test_web_response.py::test_last_modified_timestamp`" in body

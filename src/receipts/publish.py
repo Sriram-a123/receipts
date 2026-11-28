@@ -77,6 +77,7 @@ class RunResults:
     full: TestCounts | None
     investigation: list[dict[str, Any]]
     timings: dict[str, int]
+    misses: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _read_json(path: Path) -> Any:
@@ -128,7 +129,12 @@ def load_run(folder: Path) -> RunResults:
             key, _, value = line.partition("=")
             if re.fullmatch(r"[a-z_]+", key) and value.strip().lstrip("-").isdigit():
                 timings[key] = int(value)
+    misses_file = folder / "misses.json"
+    misses = _read_json(misses_file).get("misses", []) if misses_file.exists() else []
+    if not isinstance(misses, list):
+        raise RunFilesError("misses.json has the wrong shape")
     return RunResults(
+        misses=misses,
         choice=choice,
         chosen=_count(chosen_report),
         full=_count(full_report) if full_report.exists() else None,
@@ -217,14 +223,21 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
             lines.append(f"- {count:,}: {safe(reason, 160)}")
     if run.full is not None and not choice.get("everything"):
         not_chosen_failed = [t for t in run.full.failed_tests if not was_chosen(t, choice)]
+        confirmed = [m for m in run.misses if m.get("miss")]
         if not not_chosen_failed:
             lines.append(
                 f"- Trial period: every test also ran ({run.full.total:,}). No test that was left out failed."
             )
-        else:
+        elif not confirmed:
             lines.append(
-                f"- Trial period: every test also ran. {len(not_chosen_failed)} test(s) left out failed;"
-                " each is being checked as a possible miss."
+                f"- Trial period: every test also ran. {len(not_chosen_failed)} left-out test(s) failed, but none"
+                " is a miss: each passed when run again, or fails on the old code too."
+            )
+        else:
+            names = ", ".join(f"`{safe(str(m.get('test', '')), 120)}`" for m in confirmed[:5])
+            lines.append(
+                f"- **Trial period: {len(confirmed)} miss(es).** Left out by the choice, yet broken by this change"
+                f" (fails again on the new code, passes on the old): {names}. The choice widens by itself after a miss."
             )
     lines.append("")
 

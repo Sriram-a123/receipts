@@ -16,6 +16,11 @@ WHAT this file does
         (step 9, in the publisher job) builds the comment, scans it for secrets,
         finds the one pull request with exactly that commit, posts or updates.
 
+    receipts misses --run-dir receipts-out
+        (step 10, trial period) every test left out by step 3 that failed in the
+        full run is rerun on the new code and run on the old code; a miss fails
+        again on the new code and passes on the old. Writes misses.json.
+
     receipts investigate --run-dir receipts-out --record record
         (step 5, first half) for every failed chosen test: reruns alone (3 on the
         new code, 2 on the old code), the changed-line check, the history, and
@@ -58,6 +63,7 @@ from receipts.box import Layout, freeze_command, install_command, pytest_command
 from receipts.changes import find_changes
 from receipts.choose import choose_tests
 from receipts.investigate import box_runner, failures_from_report, investigate, tests_that_ran_lines
+from receipts.misses import find_misses
 from receipts.publish import RunFilesError, find_pull_request, load_run, post_or_update, render
 from receipts.record import add_to_history, build_test_map, read_junit
 from receipts.settings import load_settings
@@ -251,6 +257,36 @@ def _publish(args: argparse.Namespace) -> int:
     return 0
 
 
+def _misses(args: argparse.Namespace) -> int:
+    """Step 10.2 in the trial period: check every left-out test that failed in the full run."""
+    out = args.run_dir / "misses.json"
+    choice = json.loads((args.run_dir / "choice.json").read_text())
+    full = args.run_dir / "full.xml"
+    if choice.get("everything") or not full.exists():
+        out.write_text(json.dumps({"checked": False, "misses": []}, indent=1) + "\n")
+        print("every test was chosen, or there was no full run: no misses possible")
+        return 0
+    full_failures = [f["test"] for f in failures_from_report(full)]
+    settings = args.settings.resolve()
+    box_cli = ["receipts", "box", "--settings", str(settings)]
+    new_dir = Path.cwd()
+    (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
+    run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
+    base_dir = new_dir / ".receipts-old-code"
+    run_old = None
+    needs_old = any(f for f in full_failures)
+    if needs_old and (base_dir.exists() or _prepare_old_code(choice["base"], base_dir, settings)):
+        (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
+        run_old = box_runner(box_cli, base_dir, base_dir / ".receipts-reruns")
+    results = find_misses(full_failures, choice, run_new, run_old)
+    out.write_text(
+        json.dumps({"checked": True, "full_failures": len(full_failures), "misses": results}, indent=1) + "\n"
+    )
+    confirmed = [r["test"] for r in results if r["miss"]]
+    print(f"left-out tests that failed: {len(results)}; confirmed misses: {len(confirmed)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="receipts")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -302,6 +338,15 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--out", type=Path, help="also write the comment to this file")
     publish.add_argument("--dry-run", action="store_true", help="print the comment instead of posting it")
     publish.set_defaults(handler=_publish)
+
+    misses_cmd = commands.add_parser(
+        "misses", help="step 10, trial period: confirm left-out tests that failed"
+    )
+    misses_cmd.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"))
+    misses_cmd.add_argument(
+        "--run-dir", type=Path, required=True, help="folder with choice.json and full.xml"
+    )
+    misses_cmd.set_defaults(handler=_misses)
 
     # `receipts box install | pytest [args...] | freeze --out FILE`
     # The sealed box (receipts.box), configured by the project's .github/receipts.toml.
