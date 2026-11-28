@@ -18,6 +18,12 @@ dependencies = [
 [project.scripts]
 receipts = "receipts.cli:main"
 
+[project.optional-dependencies]
+ai = [
+    "claude-agent-sdk>=0.2.189",
+    "langgraph>=1.2.24",
+]
+
 [dependency-groups]
 dev = ["pytest>=8.4", "ruff>=0.12"]
 
