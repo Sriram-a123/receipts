@@ -50,6 +50,7 @@ from xml.etree import ElementTree
 
 from coverage import CoverageData
 
+from receipts.box import TIMED_OUT_EXIT
 from receipts.record import context_to_node_id, node_id
 from receipts.verdicts import Evidence, environment_problem, failure_signature, give_verdict
 
@@ -202,5 +203,38 @@ def box_runner(box_cli: list[str], workdir: Path, report_dir: Path) -> RunOne:
             return False, "the box produced no report"
         failed = failures_from_report(report)
         return (not failed), "\n".join(f["text"] for f in failed)
+
+    return run
+
+
+def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path, *, time_limit: int):
+    """Run several tests together in one fresh box (no coverage, no parallel workers, with a time limit).
+
+    Returns, for each call: {"failed": [node ids], "timed_out": bool, "texts": {node id: failure text}}.
+    """
+    counter = {"n": 0}
+
+    def run(tests: list[str]) -> dict:
+        counter["n"] += 1
+        report = report_dir / f"group-{counter['n']}.xml"
+        done = subprocess.run(
+            [*box_cli, "pytest", "--time-limit", str(time_limit), "--", "--no-cov", "-n", "0",
+             "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
+            cwd=workdir, check=False, capture_output=True, text=True,
+        )  # fmt: skip
+        if done.returncode == TIMED_OUT_EXIT:
+            return {"failed": [], "timed_out": True, "texts": {}}
+        if not report.exists():
+            return {
+                "failed": list(tests),
+                "timed_out": False,
+                "texts": {t: "the box produced no report" for t in tests},
+            }
+        failed = failures_from_report(report)
+        return {
+            "failed": [f["test"] for f in failed],
+            "timed_out": False,
+            "texts": {f["test"]: f["text"] for f in failed},
+        }
 
     return run

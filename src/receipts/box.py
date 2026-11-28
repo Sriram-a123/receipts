@@ -101,9 +101,22 @@ def install_command(box: BoxSettings, *, layout: Layout) -> list[str]:
     ]
 
 
-def pytest_command(box: BoxSettings, extra_args: list[str], *, layout: Layout) -> list[str]:
-    """Run pytest from .venv: no network, no secrets."""
-    script = ". .venv/bin/activate && " + shlex.join(["pytest", *box.pytest_args, *extra_args])
+TIMED_OUT_EXIT = 124  # the exit code of `timeout` when the time limit is hit
+
+
+def pytest_command(
+    box: BoxSettings, extra_args: list[str], *, layout: Layout, time_limit: int | None = None
+) -> list[str]:
+    """Run pytest from .venv: no network, no secrets.
+
+    With a time limit, pytest is stopped INSIDE the container (by `timeout`),
+    so the container ends and is removed; stopping the docker command from
+    outside would leave the container running.
+    """
+    words = ["pytest", *box.pytest_args, *extra_args]
+    if time_limit:
+        words = ["timeout", "--kill-after=10", str(time_limit), *words]
+    script = ". .venv/bin/activate && " + shlex.join(words)
     return [*_docker_run(box, layout, network=False), box.image, "bash", "-c", script]
 
 

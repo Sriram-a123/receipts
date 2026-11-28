@@ -23,6 +23,10 @@ ai = [
     "claude-agent-sdk>=0.2.189",
     "langgraph>=1.2.24",
 ]
+# Step 6 plants small bugs with cosmic-ray; the run job and the AI job install this group.
+measure = [
+    "cosmic-ray>=8.9",
+]
 
 [dependency-groups]
 dev = ["pytest>=8.4", "ruff>=0.12"]

@@ -33,6 +33,12 @@ WHAT this file does
         think.json. Without --real-calls no model is ever called, and every AI
         step records "not run" with the reason.
 
+    receipts measure --run-dir receipts-out
+        (step 6, no AI) runs the pull request's own tests on the old and the new
+        code, plants small bugs in the changed lines (cosmic-ray), runs the tests
+        that ran each line against each bug, and writes measure.json with the
+        gaps and the grade.
+
     receipts choose --record record/ --base <sha> --head HEAD --out choice/
         (step 3) writes choice/choice.json (the chosen tests with their reasons, or
         "every test") and choice/pytest-args.txt (one pytest target per line, for
@@ -69,7 +75,13 @@ from receipts.ai.model import ModelError
 from receipts.box import Layout, freeze_command, install_command, pytest_command, run_box
 from receipts.changes import find_changes
 from receipts.choose import choose_tests
-from receipts.investigate import box_runner, failures_from_report, investigate, tests_that_ran_lines
+from receipts.investigate import (
+    box_runner,
+    box_tests_runner,
+    failures_from_report,
+    investigate,
+    tests_that_ran_lines,
+)
 from receipts.ledger import add_entry, after_merge_misses, widen_level
 from receipts.misses import find_misses
 from receipts.publish import (
@@ -144,7 +156,7 @@ def _choose(args: argparse.Namespace) -> int:
         "changed_files": [
             {"path": f.path, "kind": f.kind, "status": f.status, "functions": sorted(f.functions),
              "outside_functions": f.outside_functions, "new_functions": sorted(f.new_functions),
-             "added_lines": f.added_lines if f.kind == "code" else [],
+             "added_lines": f.added_lines if f.kind in ("code", "test") else [],
              "removed_count": len(f.removed_lines) if f.kind == "code" else 0}
             for f in changes.files
         ],
@@ -198,7 +210,11 @@ def _investigate(args: argparse.Namespace) -> int:
         return 0
 
     choice = json.loads((args.run_dir / "choice.json").read_text())
-    changed_lines = {f["path"]: f["added_lines"] for f in choice["changed_files"] if f.get("added_lines")}
+    changed_lines = {
+        f["path"]: f["added_lines"]
+        for f in choice["changed_files"]
+        if f.get("added_lines") and f.get("kind") == "code"
+    }
     ran_changed = tests_that_ran_lines(args.run_dir / "chosen.coverage", changed_lines)
     # Added lines are checked in step 4's fresh coverage. Removed lines no longer exist in the new
     # code, so for them the record's test map answers instead: which tests ran the changed function
@@ -295,6 +311,102 @@ def _publish(args: argparse.Namespace) -> int:
         return note("no single open pull request has exactly this commit at its head")
     print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
     mark(*mark_for(run))
+    return 0
+
+
+def _results_by_test(report: Path, ids: list[str]) -> dict[str, str | None]:
+    """For each test id (without parameters): None if every variant passed, else a failure text."""
+    if not report.exists():
+        return {test: "no result" for test in ids}
+    outcomes = read_junit(report)
+    texts = {f["test"]: f["text"] for f in failures_from_report(report)}
+    results: dict[str, str | None] = {}
+    for test in ids:
+        variants = [t for t in outcomes if t == test or t.startswith(test + "[")]
+        failed = [t for t in variants if outcomes[t] in ("failed", "error")]
+        results[test] = "no result" if not variants else (texts.get(failed[0], "failed") if failed else None)
+    return results
+
+
+def _measure(args: argparse.Namespace) -> int:
+    """Step 6 in the run job (no AI): the pull request's own tests on the old and new code, then planted bugs."""
+    from receipts.measure import (
+        NOT_RUN_LIMIT,
+        SECONDS_PER_BUG,
+        gaps_and_grade,
+        own_test_ids,
+        own_test_results,
+        plan_planted_bugs,
+        run_planted_bugs,
+        runners_by_line,
+    )
+
+    out = args.run_dir / "measure.json"
+    choice = json.loads((args.run_dir / "choice.json").read_text())
+    workdir = Path.cwd()
+    changed_lines = {
+        f["path"]: f["added_lines"]
+        for f in choice["changed_files"]
+        if f.get("kind") == "code" and f.get("status") != "D" and f.get("added_lines")
+    }
+    sources = {path: (workdir / path).read_text() for path in changed_lines}
+    settings = args.settings.resolve()
+    box_cli = ["receipts", "box", "--settings", str(settings)]
+    reruns = workdir / ".receipts-reruns"
+    reruns.mkdir(exist_ok=True)
+
+    # 6.1: the pull request's own tests, on the new code (step 4's report) and on the old code.
+    def read_source(path: str) -> str | None:
+        file = workdir / path
+        return file.read_text() if file.is_file() else None
+
+    own_ids = own_test_ids(choice["changed_files"], read_source)
+
+    def run_on_old(ids: list[str]) -> dict[str, str | None]:
+        base_dir = workdir / ".receipts-old-code"
+        if not _prepare_old_code(choice["base"], base_dir, settings):
+            return {test: "the old code could not be set up" for test in ids}
+        # The new test files are put into the old code for this run only, then the old files come back.
+        files = sorted({test.split("::")[0] for test in ids})
+        saved = {f: (base_dir / f).read_text() if (base_dir / f).exists() else None for f in files}
+        try:
+            for f in files:
+                (base_dir / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(workdir / f, base_dir / f)
+            (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
+            report = base_dir / ".receipts-reruns" / "own-tests-old.xml"
+            subprocess.run(
+                [*box_cli, "pytest", "--time-limit", str(SECONDS_PER_BUG), "--", "--no-cov", "-n", "0",
+                 "-p", "no:cacheprovider", f"--junitxml={report}", *ids],
+                cwd=base_dir, check=False, capture_output=True, text=True,
+            )  # fmt: skip
+            return _results_by_test(report, ids)
+        finally:
+            for f, text in saved.items():
+                if text is None:
+                    (base_dir / f).unlink(missing_ok=True)
+                else:
+                    (base_dir / f).write_text(text)
+
+    own = own_test_results(own_ids, _results_by_test(args.run_dir / "chosen.xml", own_ids), run_on_old)
+
+    # 6.2 and 6.3: planted bugs in the changed lines, each run against the tests that ran its line.
+    bugs, candidates, sampled = plan_planted_bugs(sources, changed_lines)
+    lines = runners_by_line(args.run_dir / "chosen.coverage", changed_lines)
+    run_new = box_tests_runner(box_cli, workdir, reruns, time_limit=SECONDS_PER_BUG)
+    planted = run_planted_bugs(bugs, workdir, lines, run_new)
+    sampled = sampled or any(p["outcome"] == NOT_RUN_LIMIT for p in planted)
+    gaps, grade = gaps_and_grade(changed_lines, lines, planted, own, sources)
+    result = {
+        "own_tests": own,
+        "planted": planted,
+        "candidates": candidates,
+        "sampled": sampled,
+        "gaps": gaps,
+        "grade": grade,
+    }
+    out.write_text(json.dumps(result, indent=1) + "\n")
+    print(f"step 6: {grade}; {len(gaps)} gap(s){' (sampled)' if sampled else ''}")
     return 0
 
 
@@ -514,6 +626,11 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--dry-run", action="store_true", help="print the comment instead of posting it")
     publish.set_defaults(handler=_publish)
 
+    measure = commands.add_parser("measure", help="step 6: plant small bugs in the changed lines (no AI)")
+    measure.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"))
+    measure.add_argument("--run-dir", type=Path, required=True, help="folder with choice.json and chosen.xml")
+    measure.set_defaults(handler=_measure)
+
     misses_cmd = commands.add_parser(
         "misses", help="step 10, trial period: confirm left-out tests that failed"
     )
@@ -560,6 +677,7 @@ def main(argv: list[str] | None = None) -> int:
     box_actions = box.add_subparsers(dest="box_action", required=True)
     box_actions.add_parser("install", help="install the test packages into .venv (network on, no secrets)")
     run_tests = box_actions.add_parser("pytest", help="run pytest in the box (no network, no secrets)")
+    run_tests.add_argument("--time-limit", type=int, default=0, help="seconds before pytest is stopped")
     run_tests.add_argument("pytest_args", nargs=argparse.REMAINDER, help="extra arguments for pytest")
     freeze = box_actions.add_parser("freeze", help="write the installed packages to a file")
     freeze.add_argument("--out", type=Path, required=True)
@@ -576,7 +694,8 @@ def _box(args: argparse.Namespace) -> int:
         return run_box(install_command(settings.box, layout=layout)).returncode
     if args.box_action == "pytest":
         extra = [a for a in args.pytest_args if a != "--"]
-        return run_box(pytest_command(settings.box, extra, layout=layout)).returncode
+        command = pytest_command(settings.box, extra, layout=layout, time_limit=args.time_limit or None)
+        return run_box(command).returncode
     completed = run_box(freeze_command(settings.box, layout=layout), capture=True)
     args.out.write_text(completed.stdout)
     return completed.returncode

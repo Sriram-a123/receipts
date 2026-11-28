@@ -79,6 +79,7 @@ class RunResults:
     timings: dict[str, int]
     misses: list[dict[str, Any]] = field(default_factory=list)
     think: dict[str, Any] | None = None  # the AI job's result (think.json), when that job ran
+    measure: dict[str, Any] | None = None  # step 6's result (measure.json), when it ran
 
 
 def _read_json(path: Path) -> Any:
@@ -144,7 +145,11 @@ def load_run(folder: Path, think_folder: Path | None = None) -> RunResults:
     misses = _read_json(misses_file).get("misses", []) if misses_file.exists() else []
     if not isinstance(misses, list):
         raise RunFilesError("misses.json has the wrong shape")
+    measure = _read_json(folder / "measure.json") if (folder / "measure.json").exists() else None
+    if measure is not None and not isinstance(measure, dict):
+        raise RunFilesError("measure.json has the wrong shape")
     return RunResults(
+        measure=measure,
         think=load_think(think_folder),
         misses=misses,
         choice=choice,
@@ -287,6 +292,8 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
         details = _evidence_line(investigated.get("evidence", {}))
         if details:
             lines.append(f"  - {details}")
+    if run.measure is not None or (run.think or {}).get("writing"):
+        lines += ["", *_tests_part(run)]
     if run.think is not None:
         lines += ["", *_note_part(run.think)]
     footer = (
@@ -297,6 +304,37 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
         footer += f" AI cost for this pull request: ${float(run.think.get('cost_usd', 0)):.2f}."
     lines += ["", "---", footer + "</sub>"]
     return "\n".join(lines) + "\n"
+
+
+MAX_GAPS_SHOWN = 5
+
+
+def _tests_part(run: RunResults) -> list[str]:
+    """Steps 6 and 7 in the comment: the grade of the tests, the gaps, and the written tests."""
+    lines = ["#### Tests for this change", ""]
+    measure = run.measure or {}
+    if measure:
+        lines.append(f"**Grade:** {safe(str(measure.get('grade', '')), 400)}.")
+        gaps = measure.get("gaps", [])
+        not_caught = [g for g in gaps if g.get("kind") == "planted bug not caught"]
+        for gap in not_caught[:MAX_GAPS_SHOWN]:
+            lines.append(
+                f"- Not caught: line {int(gap.get('line', 0))} of `{safe(str(gap.get('path', '')), 120)}`"
+                f" changed from `{safe(str(gap.get('before', '')), 160)}`"
+                f" to `{safe(str(gap.get('after', '')), 160)}`, and no test noticed."
+            )
+        if len(not_caught) > MAX_GAPS_SHOWN:
+            lines.append(f"- … and {len(not_caught) - MAX_GAPS_SHOWN} more planted bugs no test caught.")
+        unrun: dict[str, list[int]] = {}
+        for gap in gaps:
+            if gap.get("kind") == "no test runs this line":
+                unrun.setdefault(str(gap.get("path", "")), []).append(int(gap.get("line", 0)))
+        for path, numbers in sorted(unrun.items()):
+            shown = ", ".join(str(n) for n in numbers[:12]) + (" …" if len(numbers) > 12 else "")
+            lines.append(f"- No test runs these changed lines of `{safe(path, 120)}`: {shown}.")
+        if measure.get("sampled"):
+            lines.append("- The planted bugs were sampled: a limit on their number or time was reached.")
+    return lines
 
 
 def _note_part(think: dict[str, Any]) -> list[str]:

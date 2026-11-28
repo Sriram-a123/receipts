@@ -179,3 +179,22 @@ def test_mark_is_red_only_for_caused_or_undetermined():
     assert mark_for(run(["flaky, known", "environment"]))[0] == "success"
     assert mark_for(run(["flaky, known", "caused"]))[0] == "failure"
     assert mark_for(run(["undetermined"]))[0] == "failure"
+
+
+def test_grade_and_gaps_of_step_6(tmp_path):
+    run_dir = _run_dir(tmp_path, FIXTURES / "sample_last_modified" / "junit.xml", [])
+    measure = {"grade": "all the tests together catch 2 of 3 planted bugs", "sampled": False, "gaps": [
+        {"kind": "planted bug not caught", "path": "aiohttp/web_response.py", "line": 269,
+         "before": "if value.utcoffset() is None:", "after": "if value.utcoffset() is not None:"},
+        {"kind": "no test runs this line", "path": "aiohttp/web_response.py", "line": 300, "code": "x"},
+    ]}  # fmt: skip
+    (run_dir / "measure.json").write_text(json.dumps(measure))
+    body = render(load_run(run_dir), run_url=URL, head_sha="a" * 40)
+    assert (
+        "#### Tests for this change\n\n**Grade:** all the tests together catch 2 of 3 planted bugs." in body
+    )
+    assert (
+        "- Not caught: line 269 of `aiohttp/web_response.py` changed from `if value.utcoffset() is None:`"
+        in body
+    )
+    assert "- No test runs these changed lines of `aiohttp/web_response.py`: 300." in body
