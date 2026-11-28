@@ -1,0 +1,12 @@
+[gw0] [  8%] PASSED tests/test_web_response.py::test_last_modified_initial 
+[gw1] [ 16%] PASSED tests/test_web_response.py::test_last_modified_timestamp 
+[gw1] [ 25%] PASSED tests/test_web_response.py::test_last_modified_datetime 
+[gw0] [ 33%] PASSED tests/test_web_response.py::test_last_modified_string 
+[gw1] [ 41%] PASSED tests/test_web_response.py::test_last_modified_datetime_and_timestamp_round_consistently 
+[gw0] [ 50%] PASSED tests/test_web_response.py::test_last_modified_reset 
+[gw0] [ 58%] PASSED tests/test_web_response.py::test_last_modified_string_invalid[xxyyzz] 
+[gw1] [ 66%] PASSED tests/test_web_response.py::test_last_modified_invalid_type 
+[gw0] [ 75%] PASSED tests/test_web_response.py::test_last_modified_string_invalid[Tue, 08 Oct 2000 00:56:80 GMT] 
+[gw1] [ 83%] PASSED tests/test_web_response.py::test_last_modified_string_invalid[Tue, 08 Oct 4446413 00:56:40 GMT] 
+[gw1] [ 91%] PASSED tests/test_web_response.py::test_last_modified_naive_datetime_deprecated[tzinfo-without-offset] 
+[gw0] [100%] PASSED tests/test_web_response.py::test_last_modified_naive_datetime_deprecated[no-tzinfo] 

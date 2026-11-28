@@ -1,0 +1,62 @@
+"""Step 5.5, "Link, remember, and never hide": the failure memory across pull requests (no AI).
+
+WHAT this file does
+    - `remember(memory, pull, failures, day)`: adds this pull request's failures,
+      each reduced to its skeleton (receipts.verdicts.failure_signature: file
+      places, numbers and addresses taken out), with its verdict and the day.
+    - `seen_elsewhere(memory, signature, pull, day)`: on how many OTHER pull
+      requests the same skeleton was seen in the last 7 days, so the comment can
+      say "seen on 3 other pull requests this week".
+
+WHY it exists
+    A failure that is hitting everyone this week is rarely this pull request's
+    fault, and the developer should know that at a glance.
+
+WHY this particular way
+    - The memory only adds a count to the comment; it never sets a verdict.
+      Verdicts come from runs. So a wrong or planted entry can mislead a count,
+      never a verdict (page 02's answer to memory poisoning).
+    - It is kept by the publisher, which runs on the main code's side of GitHub,
+      so every pull request's publisher can read and extend the same memory.
+    - Old entries are dropped after 30 days, and at most 2,000 are kept.
+
+EXAMPLE
+    memory = remember([], 7, [{"test": "t", "verdict": "flaky, known", "failure": "OSError: address in use"}], "2026-11-29")
+    seen_elsewhere(memory, failure_signature("OSError: address in use"), 8, "2026-11-30") -> 1
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Any
+
+from receipts.verdicts import failure_signature
+
+KEEP_DAYS = 30
+MAX_ENTRIES = 2000
+WEEK = 7
+
+
+def remember(
+    memory: list[dict[str, Any]], pull: int, failures: list[dict[str, Any]], day: str
+) -> list[dict[str, Any]]:
+    oldest = (date.fromisoformat(day) - timedelta(days=KEEP_DAYS)).isoformat()
+    kept = [
+        m for m in memory if isinstance(m, dict) and str(m.get("day", "")) >= oldest and m.get("pull") != pull
+    ]
+    seen = set()
+    for failure in failures:
+        signature = failure_signature(str(failure.get("failure", "")))
+        if signature and signature not in seen:
+            seen.add(signature)
+            kept.append(
+                {"signature": signature, "verdict": str(failure.get("verdict", "")), "pull": pull, "day": day}
+            )
+    return kept[-MAX_ENTRIES:]
+
+
+def seen_elsewhere(memory: list[dict[str, Any]], signature: str, pull: int, day: str) -> int:
+    since = (date.fromisoformat(day) - timedelta(days=WEEK)).isoformat()
+    pulls = {m.get("pull") for m in memory if m.get("signature") == signature and m.get("pull") != pull
+             and str(m.get("day", "")) >= since}  # fmt: skip
+    return len(pulls)

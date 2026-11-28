@@ -120,6 +120,15 @@ def pytest_command(
     return [*_docker_run(box, layout, network=False), box.image, "bash", "-c", script]
 
 
+def python_command(
+    box: BoxSettings, script: str, args: list[str], *, layout: Layout, time_limit: int = 60
+) -> list[str]:
+    """Run one Python file from .venv (step 5.4's two calls): no network, no secrets, a time limit."""
+    words = ["timeout", "--kill-after=5", str(time_limit), "python", script, *args]
+    command = ". .venv/bin/activate && " + shlex.join(words)
+    return [*_docker_run(box, layout, network=False), box.image, "bash", "-c", command]
+
+
 def freeze_command(box: BoxSettings, *, layout: Layout) -> list[str]:
     """List the packages installed in .venv (kept with each full run): no network."""
     script = ". .venv/bin/activate && uv pip freeze"

@@ -223,3 +223,27 @@ def test_written_tests_table_questions_and_patch(tmp_path):
     assert "| `test_naive_warns` | silent | DeprecationWarning \\| x | yes:" in body
     assert "- **Question:** Before this change: passes. Now: fails. Intended?" in body
     assert "```diff\n--- a/tests/test_x.py" in body
+
+
+def test_exact_edit_order_packages_memory_and_explanation_in_the_comment(tmp_path):
+    from receipts.verdicts import failure_signature
+
+    error = "AssertionError: assert None == 'Mon'"
+    investigation = [{"test": "tests/test_web_response.py::test_last_modified_datetime", "verdict": "caused",
+                      "failure": error, "evidence": {"new_reruns_passed": [False] * 3, "old_runs_passed": [True] * 2},
+                      "exact_edit": {"status": "found", "runs": 4, "commit": "abcdef1234",
+                                     "edits": [{"path": "aiohttp/web_response.py", "new_lines": [269, 269]}]}},
+                     {"test": "tests/test_x.py::test_y", "verdict": "already failing", "failure": "boom",
+                      "evidence": {}, "packages_moved": "package multidict moved from version 6.4.3 to 6.5.0"}]  # fmt: skip
+    run_dir = _run_dir(tmp_path, FIXTURES / "broken_setter" / "junit.xml", investigation)
+    think = {"status": "ran", "explanations": [{"test": investigation[0]["test"], "status": "supported",
+             "cause": "The check for a missing time zone is inverted.", "suspect": "aiohttp/web_response.py:269"}]}  # fmt: skip
+    body = render(load_run(run_dir, _with_think(tmp_path, think)), run_url=URL, head_sha="a" * 40,
+                  seen={failure_signature(error): 3})  # fmt: skip
+    assert (
+        "the exact edit in commit `abcdef1`: `aiohttp/web_response.py` lines 269-269 (found in 4 runs)"
+        in body
+    )
+    assert "why (supported by a probe): The check for a missing time zone is inverted." in body
+    assert "the same error was seen on 3 other pull request(s) this week" in body
+    assert "package multidict moved from version 6.4.3 to 6.5.0" in body

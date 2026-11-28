@@ -72,10 +72,11 @@ import sys
 from pathlib import Path
 
 from receipts.ai.model import ModelError
-from receipts.box import Layout, freeze_command, install_command, pytest_command, run_box
+from receipts.box import Layout, freeze_command, install_command, pytest_command, python_command, run_box
 from receipts.changes import find_changes
 from receipts.choose import choose_tests
 from receipts.investigate import (
+    box_replay,
     box_runner,
     box_tests_runner,
     failures_from_report,
@@ -84,6 +85,7 @@ from receipts.investigate import (
 )
 from receipts.ledger import add_entry, after_merge_misses, widen_level
 from receipts.misses import find_misses
+from receipts.order import read_order
 from receipts.publish import (
     RunFilesError,
     find_pull_request,
@@ -250,14 +252,108 @@ def _investigate(args: argparse.Namespace) -> int:
         first = next(f for f in failures if f["collection"])
         old_code_loads, _ = run_old(first["test"].split("::")[0])
 
+    # Step 4.4's order (from the verbose log of the chosen run), for the order check of 5.1.
+    log = args.run_dir / "chosen-log.txt"
+    order = read_order(log.read_text(errors="replace")) if log.exists() else {}
+    replay_new = box_replay(box_cli, new_dir, new_dir / ".receipts-reruns")
+    replay_old = box_replay(box_cli, base_dir, base_dir / ".receipts-reruns") if run_old else None
+
     results = investigate(
         failures=failures, run_new=run_new, run_old=run_old,
         ran_changed_line=ran_changed, history=history, old_code_loads=old_code_loads,
+        order=order or None, replay_new=replay_new, replay_old=replay_old,
     )  # fmt: skip
+    _compare_packages(results, choice, args.record / "packages.txt", args.run_dir / "packages.txt")
+    _exact_edits(results, choice, run_new, replay_new, order, new_dir)
     out.write_text(json.dumps({"failures": results}, indent=1) + "\n")
     for result in results:
         print(f"{result['test']}: {result['verdict']}")
     return 0
+
+
+def _compare_packages(results: list[dict], choice: dict, before_file: Path, after_file: Path) -> None:
+    """5.1: for "already failing" and "environment", name any package that moved since the last good run."""
+    from receipts.packages import moved, parse_freeze, sentence
+
+    if not (before_file.exists() and after_file.exists()):
+        return
+    changes = moved(parse_freeze(before_file.read_text()), parse_freeze(after_file.read_text()))
+    dependencies = any(f.get("kind") == "dependencies_or_settings" for f in choice["changed_files"])
+    words = sentence(changes, dependencies)
+    for result in results:
+        if words and result["verdict"] in ("already failing", "environment"):
+            result["packages_moved"] = words
+
+
+def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: dict, new_dir: Path) -> None:
+    """5.3: for each failure caused by the change (one per group of the same error), the exact edit."""
+    from receipts.exact_edit import FAIL, PASS, UNRESOLVED, find_exact_edit
+    from receipts.measure import clear_bytecode, outcome_of
+    from receipts.order import earlier_in_lane, find_polluter
+    from receipts.verdicts import CAUSED_CANNOT_START, CAUSED_TEST_ORDER, failure_signature
+
+    base = choice["base"]
+    paths = [f["path"] for f in choice["changed_files"] if f.get("kind") == "code" and f.get("status") != "D"]
+
+    def git_text(commit: str, path: str) -> str:
+        done = subprocess.run(
+            ["git", "show", f"{commit}:{path}"], capture_output=True, text=True, check=False
+        )
+        return done.stdout if done.returncode == 0 else ""
+
+    files = {path: (git_text(base, path), (new_dir / path).read_text()) for path in paths}
+    shas = subprocess.run(
+        ["git", "rev-list", "--reverse", "--first-parent", f"{base}..HEAD"], capture_output=True, text=True,
+        check=False,
+    ).stdout.split()  # fmt: skip
+    commits = (
+        [{"sha": sha, **{p: git_text(sha, p) for p in paths}} for sha in shas] if 1 < len(shas) <= 6 else []
+    )
+
+    def runner_for(result: dict):
+        kind = result["verdict"]
+
+        def outcome(texts: dict[str, str]) -> str:
+            originals = {path: (new_dir / path).read_text() for path in texts}
+            try:
+                for path, text in texts.items():
+                    (new_dir / path).write_text(text)
+                    clear_bytecode(new_dir / path)
+                if kind == CAUSED_TEST_ORDER:
+                    return FAIL if replay_new([result["polluter"], result["test"]]) else PASS
+                passed, text = run_new(result["test"])
+                state = "passes" if passed else outcome_of(text)
+                if kind == CAUSED_CANNOT_START:
+                    return FAIL if state == "cannot load" else PASS
+                return {"passes": PASS, "cannot load": UNRESOLVED}.get(state, FAIL)
+            finally:
+                for path, text in originals.items():
+                    (new_dir / path).write_text(text)
+                    clear_bytecode(new_dir / path)
+
+        return outcome
+
+    done_groups: dict[tuple[str, str], dict] = {}
+    for result in results:
+        if not result["verdict"].startswith("caused") or not paths:
+            continue
+        key = (result["verdict"], failure_signature(result.get("failure", "")))
+        if key in done_groups:
+            result["exact_edit"] = {"same_as": done_groups[key]["test"]}
+            continue
+        if len(done_groups) >= 3:  # at most three groups get the halving; the comment shows the rest as found
+            continue
+        if result["verdict"] == CAUSED_TEST_ORDER:
+            found = find_polluter(result["test"], earlier_in_lane(order, result["test"]) or [], replay_new)
+            result["polluter"] = found.get("polluter")
+            added = {f["path"] for f in choice["changed_files"] if f.get("kind") == "test"}
+            if not result["polluter"] or result["polluter"].split("::")[0] in added:
+                result["exact_edit"] = {"status": "the earlier test" if result["polluter"] else "not found",
+                                        "polluter": result["polluter"], **found}  # fmt: skip
+                done_groups[key] = result
+                continue
+        result["exact_edit"] = find_exact_edit(files, commits, runner_for(result))
+        done_groups[key] = result
 
 
 def _publish(args: argparse.Namespace) -> int:
@@ -284,7 +380,28 @@ def _publish(args: argparse.Namespace) -> int:
         run = load_run(args.run_dir, args.think_dir)
     except (RunFilesError, ValueError, OSError) as error:
         return note(f"the run's files could not be read ({error})")
-    body = render(run, run_url=args.run_url, head_sha=args.head_sha)
+    pull = None
+    if not args.dry_run:
+        pull = find_pull_request(
+            args.repo, head_sha=args.head_sha, head_branch=args.head_branch, head_owner=args.head_owner
+        )
+        if pull is None:
+            return note("no single open pull request has exactly this commit at its head")
+    # 5.5: the failure memory, kept by the publisher: counts only, never a verdict.
+    from datetime import date
+
+    from receipts.memory import remember, seen_elsewhere
+    from receipts.verdicts import failure_signature
+
+    memory_file = args.memory_in / "memory.json" if args.memory_in else None
+    memory = json.loads(memory_file.read_text()) if memory_file and memory_file.exists() else []
+    memory = memory if isinstance(memory, list) else []
+    today = date.today().isoformat()
+    seen = {}
+    for failure in run.investigation:
+        signature = failure_signature(str(failure.get("failure", "")))
+        seen[signature] = seen_elsewhere(memory, signature, pull or 0, today)
+    body = render(run, run_url=args.run_url, head_sha=args.head_sha, seen=seen)
     if args.out:
         args.out.write_text(body)
     # The secret scan: nothing that looks like a key or password is ever posted. If the scanner is
@@ -304,12 +421,11 @@ def _publish(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(body)
         return 0
-    pull = find_pull_request(
-        args.repo, head_sha=args.head_sha, head_branch=args.head_branch, head_owner=args.head_owner
-    )
-    if pull is None:
-        return note("no single open pull request has exactly this commit at its head")
     print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
+    if args.memory_out:
+        args.memory_out.mkdir(parents=True, exist_ok=True)
+        updated = remember(memory, pull, run.investigation, today)
+        (args.memory_out / "memory.json").write_text(json.dumps(updated) + "\n")
     mark(*mark_for(run))
     return 0
 
@@ -507,16 +623,58 @@ def _fetch_issue(repo: str, number: str) -> str:
     return f"{issue.get('title') or ''}\n\n{issue.get('body') or ''}"[:6000]
 
 
-def _not_built(name: str):
-    """A part of the AI job that is not written yet: it says so, and the other parts still run."""
+def _box_ready(settings_file: Path, old_dir: Path):
+    """Set up the box for the new and the old code once, the first time an AI step needs to run code."""
+    state: dict[str, bool] = {}
 
-    def part(_: dict) -> dict:
-        raise ModelError(f"{name} is not built yet")
+    def prepare() -> None:
+        if "ok" not in state:
+            state["ok"] = _install_box(Path.cwd(), settings_file) and _install_box(old_dir, settings_file)
+        if not state["ok"]:
+            raise ModelError("the sealed box could not be set up for the new and the old code")
 
-    return part
+    return prepare
 
 
-def _test_writing(args, settings_file: Path, old_dir: Path, choice: dict, small, budget):
+def _explainer(args, settings_file: Path, old_dir: Path, choice: dict, small, prepare):
+    """Step 5.4's part: explanations from the model, checked by fixed rules and two calls run in the box."""
+    from receipts.ai.explain import BoxProbe, Explainer
+    from receipts.ai.write_tests import _test_source
+    from receipts.measure import runners_by_line
+
+    new_dir = Path.cwd()
+
+    def read(path: str) -> str | None:
+        file = new_dir / path
+        return file.read_text(errors="replace") if file.is_file() else None
+
+    changed_lines = {f["path"]: f["added_lines"] for f in choice.get("changed_files", [])
+                     if f.get("kind") == "code" and f.get("added_lines")}  # fmt: skip
+    by_line = runners_by_line(args.run_dir / "chosen.coverage", changed_lines)
+
+    def lines_ran(test: str) -> list[str]:
+        base = test.split("[")[0]
+        found = []
+        for path, lines in sorted(by_line.items()):
+            text = (read(path) or "").splitlines()
+            for line, tests in sorted(lines.items()):
+                if any(t.split("[")[0] == base for t in tests):
+                    found.append(f"{path}:{line}: {text[line - 1].strip() if line <= len(text) else ''}")
+        return found
+
+    return Explainer(
+        model=small,
+        probe=BoxProbe(
+            box_cli=["receipts", "box", "--settings", str(settings_file)], new_dir=new_dir, old_dir=old_dir
+        ),
+        read_source=read,
+        lines_ran=lines_ran,
+        test_code=lambda test: _test_source(read, test) or "",
+        prepare=prepare,
+    )
+
+
+def _test_writing(args, settings_file: Path, old_dir: Path, choice: dict, small, budget, prepare):
     """Step 7's parts, with the agent and the box runs; the box is set up only if tests are written."""
     from receipts.ai.agent import ClaudeAgent
     from receipts.ai.workspace import Runner
@@ -530,10 +688,6 @@ def _test_writing(args, settings_file: Path, old_dir: Path, choice: dict, small,
         old_dir=old_dir,
         chosen_targets=chosen,
     )
-
-    def prepare() -> None:
-        if not (_install_box(new_dir, settings_file) and _install_box(old_dir, settings_file)):
-            raise ModelError("the sealed box could not be set up for the new and the old code")
 
     return TestWriting(
         new_dir=new_dir,
@@ -592,11 +746,13 @@ def _think(args: argparse.Namespace) -> int:
         issue_text=issue_text,
         issue_number=issue_number,
     )
-    writing = _test_writing(args, settings_file, old_dir, choice, small, budget)
+    prepare = _box_ready(settings_file, old_dir)
+    writing = _test_writing(args, settings_file, old_dir, choice, small, budget, prepare)
+    explainer = _explainer(args, settings_file, old_dir, choice, small, prepare)
     parts = JobParts(
         small_model=small,
         budget=budget,
-        explain=_not_built("explaining failures (step 5.4)"),
+        explain=explainer.explain,
         write_round=writing.write_round,
         check_round=writing.check_round,
     )
@@ -655,6 +811,10 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--head-owner", default="", help="owner of the repository the branch is in")
     publish.add_argument("--run-url", required=True, help="link to the run, shown in the footer")
     publish.add_argument("--think-dir", type=Path, help="the AI job's files (think.json), if it ran")
+    publish.add_argument(
+        "--memory-in", type=Path, help="folder with the failure memory (memory.json), if any"
+    )
+    publish.add_argument("--memory-out", type=Path, help="folder to write the updated failure memory into")
     publish.add_argument("--summary", default="", help="file for the run's summary (GITHUB_STEP_SUMMARY)")
     publish.add_argument("--out", type=Path, help="also write the comment to this file")
     publish.add_argument("--dry-run", action="store_true", help="print the comment instead of posting it")
@@ -710,6 +870,11 @@ def main(argv: list[str] | None = None) -> int:
     box.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"), help="the settings file")
     box_actions = box.add_subparsers(dest="box_action", required=True)
     box_actions.add_parser("install", help="install the test packages into .venv (network on, no secrets)")
+    run_python = box_actions.add_parser(
+        "python", help="run one Python file in the box (no network, no secrets)"
+    )
+    run_python.add_argument("script", help="the file to run, inside the checked-out folder")
+    run_python.add_argument("script_args", nargs=argparse.REMAINDER, help="arguments for the file")
     run_tests = box_actions.add_parser("pytest", help="run pytest in the box (no network, no secrets)")
     run_tests.add_argument("--time-limit", type=int, default=0, help="seconds before pytest is stopped")
     run_tests.add_argument("pytest_args", nargs=argparse.REMAINDER, help="extra arguments for pytest")
@@ -730,6 +895,9 @@ def _box(args: argparse.Namespace) -> int:
         extra = [a for a in args.pytest_args if a != "--"]
         command = pytest_command(settings.box, extra, layout=layout, time_limit=args.time_limit or None)
         return run_box(command).returncode
+    if args.box_action == "python":
+        extra = [a for a in args.script_args if a != "--"]
+        return run_box(python_command(settings.box, args.script, extra, layout=layout)).returncode
     completed = run_box(freeze_command(settings.box, layout=layout), capture=True)
     args.out.write_text(completed.stdout)
     return completed.returncode

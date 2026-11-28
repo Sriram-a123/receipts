@@ -8,8 +8,9 @@ WHAT this file does
       1 the tests cannot start on the new code, but start on the old code
             -> "caused: cannot start"                         (AI may explain)
       2 passes alone 3/3, fails in the replayed order 3/3, that order passes on
-        the old code 3/3                                       (built in the second half)
+        the old code 3/3 (receipts.order)
             -> "caused: test order"                            (AI may explain)
+        (the order check was needed but hit its limit -> "undetermined", row 9)
       3 fails every rerun on the new code, passes on the old code
             -> "caused"                                        (AI may explain)
       4 fails on the new code and on the old code
@@ -95,7 +96,10 @@ class Evidence:
     environment_new: str | None = None  # named environment problem seen on the new code
     environment_old: str | None = None  # ... and on the old code
     box_broke: bool = False  # the box itself failed (no result at all)
-    order_dependent: bool = False  # filled by the order check (second half of step 5)
+    order_dependent: bool = (
+        False  # the order check: fails in the replayed order 3/3, passes so on the old code 3/3
+    )
+    order_not_checked: bool = False  # the order check was needed but hit its limit (page 02: "undetermined")
 
 
 @dataclass(frozen=True)
@@ -116,6 +120,8 @@ def give_verdict(evidence: Evidence) -> Verdict:
         return _verdict(CAUSED_CANNOT_START, ai_explains=True)
     if e.order_dependent:
         return _verdict(CAUSED_TEST_ORDER, ai_explains=True)
+    if e.order_not_checked:  # it passes alone, and the order that broke it could not be replayed
+        return _verdict(UNDETERMINED)
     fails_every_new = bool(e.new_reruns_passed) and not any(e.new_reruns_passed)
     passes_old = bool(e.old_runs_passed) and all(e.old_runs_passed)
     fails_old = bool(e.old_runs_passed) and not any(e.old_runs_passed)

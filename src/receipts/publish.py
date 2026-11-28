@@ -50,6 +50,7 @@ from xml.etree import ElementTree
 
 from receipts.misses import was_chosen
 from receipts.record import node_id
+from receipts.verdicts import failure_signature
 
 MARKER = "<!-- receipts:comment -->"
 MAX_FILE_BYTES = 20_000_000  # a run's files are refused above this size
@@ -210,7 +211,7 @@ VERDICT_WORDS = {
 }
 
 
-def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
+def render(run: RunResults, *, run_url: str, head_sha: str, seen: dict[str, int] | None = None) -> str:
     choice = run.choice
     total = run.full.total if run.full else None
     chosen = run.chosen
@@ -292,6 +293,7 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
         details = _evidence_line(investigated.get("evidence", {}))
         if details:
             lines.append(f"  - {details}")
+        lines += [f"  - {extra}" for extra in _failure_extras(investigated, run.think, seen or {})]
     if run.measure is not None or (run.think or {}).get("writing"):
         lines += ["", *_tests_part(run)]
     if run.think is not None:
@@ -446,6 +448,58 @@ def _failure_groups(investigation: list[dict[str, Any]]) -> list[tuple[str, str,
         key=lambda item: (_ORDER.index(item[0][0]) if item[0][0] in _ORDER else len(_ORDER), -len(item[1])),
     )
     return [(verdict, error, members) for (verdict, error), members in ordered]
+
+
+EXPLANATION_LABELS = {
+    "supported": "supported by a probe",
+    "not supported": "not supported: its two calls did not come out as predicted",
+    "no probe possible": "no probe possible",
+    "cautious": "a cautious reading, not a cause",
+}
+
+
+def _failure_extras(failure: dict[str, Any], think: dict[str, Any] | None, seen: dict[str, int]) -> list[str]:
+    """Step 5's second half for one failure: the order check, the exact edit, moved packages, the memory, why."""
+    extras = []
+    check = failure.get("evidence", {}).get("order_check")
+    if check and check.get("status") == "not checked":
+        extras.append(f"order check: not checked ({safe(str(check.get('reason', '')), 160)})")
+    elif check and check.get("order_dependent"):
+        extras.append("passes alone, but fails after the tests that ran before it in its lane (3 of 3), and that"
+                      " order passes on the old code (3 of 3)")  # fmt: skip
+    if failure.get("polluter"):
+        extras.append(
+            f"the earlier test that leaves something behind: `{safe(str(failure['polluter']), 160)}`"
+        )
+    edit = failure.get("exact_edit") or {}
+    if edit.get("edits"):
+        places = ", ".join(
+            f"`{safe(str(e.get('path', '')), 100)}` lines {int(e['new_lines'][0])}-{int(e['new_lines'][1])}"
+            for e in edit["edits"][:3] if isinstance(e.get("new_lines"), list) and len(e["new_lines"]) == 2
+        )  # fmt: skip
+        commit = f" in commit `{safe(str(edit['commit'])[:7], 10)}`" if edit.get("commit") else ""
+        extras.append(f"the exact edit{commit}: {places} (found in {int(edit.get('runs', 0))} runs)")
+    elif edit.get("status") == "the whole pull request":
+        extras.append(
+            "the exact edit: not narrowed down; more than 24 runs were needed, so it is the whole change"
+        )
+    if failure.get("packages_moved"):
+        extras.append(safe(str(failure["packages_moved"]), 400))
+    count = seen.get(failure_signature(str(failure.get("failure", ""))), 0)
+    if count:
+        extras.append(f"the same error was seen on {count} other pull request(s) this week")
+    explanation = next(
+        (e for e in (think or {}).get("explanations", []) if e.get("test") == failure.get("test")), None
+    )
+    if explanation and explanation.get("status") in EXPLANATION_LABELS:
+        suspect = (
+            f" Suspect: `{safe(str(explanation.get('suspect', '')), 120)}`."
+            if explanation.get("suspect")
+            else ""
+        )
+        extras.append(f"why ({EXPLANATION_LABELS[explanation['status']]}): {safe(str(explanation.get('cause', '')), 400)}"
+                      f"{suspect}")  # fmt: skip
+    return extras
 
 
 def _evidence_line(evidence: dict[str, Any]) -> str:

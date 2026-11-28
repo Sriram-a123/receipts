@@ -51,6 +51,7 @@ from xml.etree import ElementTree
 from coverage import CoverageData
 
 from receipts.box import TIMED_OUT_EXIT
+from receipts.order import Replay, earlier_in_lane, order_check
 from receipts.record import context_to_node_id, node_id
 from receipts.verdicts import Evidence, environment_problem, failure_signature, give_verdict
 
@@ -116,14 +117,22 @@ def investigate(
     ran_changed_line: set[str],
     history: list[dict[str, Any]],
     old_code_loads: bool | None = None,
+    order: dict[str, list[str]] | None = None,
+    replay_new: Replay | None = None,
+    replay_old: Replay | None = None,
 ) -> list[dict[str, Any]]:
-    """Evidence and verdict for every failure (or every group of more than 10 with one error)."""
+    """Evidence and verdict for every failure (or every group of more than 10 with one error).
+
+    With the order of step 4's run (`order`) and the replay functions, a failure
+    that passes alone 3 times out of 3 also gets the order check (receipts.order).
+    """
     failed_on_main: dict[str, int] = defaultdict(int)
     for run in history:
         for test in run.get("not_passed", {}):
             failed_on_main[test] += 1
 
     results: list[dict[str, Any]] = []
+    order_checks: dict[str, dict[str, Any]] = {}
     for group in _group(failures):
         sample = group[:GROUP_SAMPLE] if len(group) > GROUP_LIMIT else group
         verdicts = []
@@ -140,6 +149,11 @@ def investigate(
             else:
                 new_runs = [run_new(test) for _ in range(NEW_RERUNS)]
                 evidence.new_reruns_passed = [passed for passed, _ in new_runs]
+                if order and replay_new is not None and all(evidence.new_reruns_passed):
+                    check = order_check(test, earlier_in_lane(order, test), replay_new, replay_old)
+                    evidence.order_dependent = bool(check.get("order_dependent"))
+                    evidence.order_not_checked = check["status"] == "not checked"
+                    order_checks[test] = check
                 if run_old is not None:
                     old_runs = [run_old(test) for _ in range(OLD_RUNS)]
                     evidence.old_runs_passed = [passed for passed, _ in old_runs]
@@ -160,6 +174,7 @@ def investigate(
                         "failed_on_main_runs": evidence.failed_on_main_runs,
                         "environment": evidence.environment_new,
                         "cannot_start": evidence.cannot_start_new,
+                        **({"order_check": order_checks[test]} if test in order_checks else {}),
                     },
                     "failure": failure["text"].strip()[:2000],
                 }
@@ -238,3 +253,30 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path, *, tim
         }
 
     return run
+
+
+def box_replay(box_cli: list[str], workdir: Path, report_dir: Path):
+    """A Replay: run tests in exactly this order in one fresh box (one process), and say if the LAST one failed.
+
+    The tests are passed through a file (pytest's "@file"), so 2,000 names fit;
+    pytest runs explicitly named tests in the order they are given. A run that
+    produced no report counts as "did not fail": a broken box must never make a
+    failure look like the author's.
+    """
+    counter = {"n": 0}
+
+    def replay(tests: list[str]) -> bool:
+        counter["n"] += 1
+        names = report_dir / f"replay-{counter['n']}.txt"
+        report = report_dir / f"replay-{counter['n']}.xml"
+        names.write_text("".join(f"{t}\n" for t in tests))
+        subprocess.run(
+            [*box_cli, "pytest", "--time-limit", "600", "--", "--no-cov", "-n", "0", "-p", "no:cacheprovider",
+             f"--junitxml={report}", f"@{names}"],
+            cwd=workdir, check=False, capture_output=True, text=True,
+        )  # fmt: skip
+        if not report.exists():
+            return False
+        return tests[-1] in {f["test"] for f in failures_from_report(report)}
+
+    return replay
