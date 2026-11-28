@@ -1,0 +1,152 @@
+"""Step 5.2, "Give the verdict": read a failed test's evidence against page 02's fixed table.
+
+WHAT this file does
+    `give_verdict(evidence)` takes what the experiments of step 5.1 showed for one
+    failed test and returns the verdict from page 02's table, checked from the
+    top; the first row that fits wins:
+
+      1 the tests cannot start on the new code, but start on the old code
+            -> "caused: cannot start"                         (AI may explain)
+      2 passes alone 3/3, fails in the replayed order 3/3, that order passes on
+        the old code 3/3                                       (built in the second half)
+            -> "caused: test order"                            (AI may explain)
+      3 fails every rerun on the new code, passes on the old code
+            -> "caused"                                        (AI may explain)
+      4 fails on the new code and on the old code
+            -> "already failing"                               (fixed wording)
+      5 a named environment problem, also seen on the old code, or the box broke
+            -> "environment"                                   (fixed wording)
+      6 passes at least one rerun, failed on the main code in the last 50 runs
+            -> "flaky, known"                                  (fixed wording)
+      7 passes at least one rerun, runs none of the changed lines, no record
+            -> "flaky, not linked"                             (fixed wording)
+      8 passes at least one rerun, runs changed lines, no record
+            -> "flaky, may be new"                             (cautious, with counts)
+      9 none of the above
+            -> "undetermined"                                  (evidence shown as is)
+
+    `environment_problem(text)` names one of four environment problems from a
+    failure's text, or returns None.
+
+WHY it exists
+    "Is this failure my fault?" is the first thing a developer asks. Answering it
+    by rule, from runs, means the answer never depends on an AI's opinion: at
+    trivago, models reading a failure tended to blame the newest change. The AI
+    only words an explanation AFTER a run-based verdict of "caused".
+
+WHY this particular way
+    - The table and its order are fixed by the design; a flaky test that fails
+      one run in ten would fail three fresh reruns in a row only once in a
+      thousand, so "fails every rerun" is strong evidence.
+    - Environment problems count only BY NAME (package server unreachable,
+      out of memory, disk full, box timeout) and only when the old code shows
+      the same problem: otherwise a real bug could be excused as "environment".
+    - A test that could not even be loaded is never "environment": a change that
+      breaks an import is the most common error of all, and it is the author's.
+
+EXAMPLE (page 02's example failure)
+    give_verdict(Evidence(new_reruns_passed=[True, True, True], old_runs_passed=[True, True],
+                          ran_changed_line=False, failed_on_main_runs=4))
+    -> Verdict("flaky, known", ai_explains=False)
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+CAUSED_CANNOT_START = "caused: cannot start"
+CAUSED_TEST_ORDER = "caused: test order"
+CAUSED = "caused"
+ALREADY_FAILING = "already failing"
+ENVIRONMENT = "environment"
+FLAKY_KNOWN = "flaky, known"
+FLAKY_NOT_LINKED = "flaky, not linked"
+FLAKY_MAY_BE_NEW = "flaky, may be new"
+UNDETERMINED = "undetermined"
+
+# Verdicts that turn Receipts' own mark on the pull request red (page 02, step 5.2).
+RED_VERDICTS = {CAUSED_CANNOT_START, CAUSED_TEST_ORDER, CAUSED, UNDETERMINED}
+
+# The four environment problems, by name. Each pattern is searched in the failure's text.
+ENVIRONMENT_PROBLEMS = {
+    "the package server could not be reached": re.compile(
+        r"(Could not (find|fetch|connect).*(pypi|pythonhosted|index)|Failed to (fetch|download).*(pypi|pythonhosted))",
+        re.IGNORECASE,
+    ),
+    "memory ran out": re.compile(
+        r"(MemoryError|Cannot allocate memory|out of memory|OOM ?killed)", re.IGNORECASE
+    ),
+    "the disk was full": re.compile(r"No space left on device", re.IGNORECASE),
+    "the box ran out of time": re.compile(r"(Timeout >\d+(\.\d+)?s|timed out after \d+)", re.IGNORECASE),
+}
+
+
+@dataclass
+class Evidence:
+    """What step 5.1's experiments showed for one failed test."""
+
+    new_reruns_passed: list[bool] = field(default_factory=list)  # 3 fresh reruns, alone, new code
+    old_runs_passed: list[bool] = field(default_factory=list)  # 2 runs, alone, old code
+    ran_changed_line: bool = False  # from step 4's coverage of this test
+    failed_on_main_runs: int = 0  # in the last 50 full runs (step 1's history)
+    cannot_start_new: bool = False  # the tests could not even be loaded on the new code
+    starts_on_old: bool = False  # ... but they load on the old code
+    environment_new: str | None = None  # named environment problem seen on the new code
+    environment_old: str | None = None  # ... and on the old code
+    box_broke: bool = False  # the box itself failed (no result at all)
+    order_dependent: bool = False  # filled by the order check (second half of step 5)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    name: str
+    ai_explains: bool  # whether step 5.4 may write an explanation (only for "caused" kinds and "may be new")
+    turns_mark_red: bool
+
+
+def _verdict(name: str, ai_explains: bool = False) -> Verdict:
+    return Verdict(name=name, ai_explains=ai_explains, turns_mark_red=name in RED_VERDICTS)
+
+
+def give_verdict(evidence: Evidence) -> Verdict:
+    """The first row of page 02's table that fits."""
+    e = evidence
+    if e.cannot_start_new and e.starts_on_old:
+        return _verdict(CAUSED_CANNOT_START, ai_explains=True)
+    if e.order_dependent:
+        return _verdict(CAUSED_TEST_ORDER, ai_explains=True)
+    fails_every_new = bool(e.new_reruns_passed) and not any(e.new_reruns_passed)
+    passes_old = bool(e.old_runs_passed) and all(e.old_runs_passed)
+    fails_old = bool(e.old_runs_passed) and not any(e.old_runs_passed)
+    if fails_every_new and passes_old and not e.environment_new:
+        return _verdict(CAUSED, ai_explains=True)
+    if fails_every_new and fails_old and not e.environment_new:
+        return _verdict(ALREADY_FAILING)
+    if e.box_broke or (e.environment_new and e.environment_old == e.environment_new):
+        return _verdict(ENVIRONMENT)
+    if any(e.new_reruns_passed):
+        if e.failed_on_main_runs > 0:
+            return _verdict(FLAKY_KNOWN)
+        if not e.ran_changed_line:
+            return _verdict(FLAKY_NOT_LINKED)
+        return _verdict(FLAKY_MAY_BE_NEW, ai_explains=True)
+    return _verdict(UNDETERMINED)
+
+
+def environment_problem(text: str) -> str | None:
+    """The name of the environment problem the text shows, or None."""
+    for name, pattern in ENVIRONMENT_PROBLEMS.items():
+        if pattern.search(text):
+            return name
+    return None
+
+
+_VOLATILE = re.compile(r"(0x[0-9a-fA-F]+|\b\d+(\.\d+)?\b|/[\w./-]+|'[^']*'|\"[^\"]*\")")
+
+
+def failure_signature(text: str) -> str:
+    """The failure's text with the parts that change every time removed (addresses,
+    numbers, paths, quoted values), so the same error matches across runs."""
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return _VOLATILE.sub("_", first_line)[:200]

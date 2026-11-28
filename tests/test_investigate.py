@@ -1,0 +1,115 @@
+"""Tests for step 5.1, collecting the evidence for each failed test.
+
+WHAT is tested, and WHY
+    - Reading failures from a REAL pytest report (tests/fixtures/broken_setter):
+      aiohttp's 12 last_modified tests run against a setter whose number branch
+      was removed; 3 fail with TypeError. They must be read as failures with
+      their text, under the same names step 1 uses.
+    - The experiments: three reruns on the new code and two runs on the old
+      code per failure, and the verdict they lead to. The box itself is
+      replaced here by stand-ins that answer pass or fail, so these tests check
+      the logic without Docker; the box commands are tested in test_box.py.
+    - Grouping: more than 10 failures with one error are investigated through
+      three of them only, and the whole group takes their verdict.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from receipts.investigate import NEW_RERUNS, OLD_RUNS, failures_from_report, investigate
+from receipts.verdicts import CAUSED, ENVIRONMENT, FLAKY_KNOWN, UNDETERMINED
+
+FIXTURES = Path(__file__).parent / "fixtures" / "broken_setter"
+
+
+def _always(passed: bool, text: str = "") -> object:
+    calls: list[str] = []
+
+    def run(test: str) -> tuple[bool, str]:
+        calls.append(test)
+        return passed, text
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+def test_real_failures_are_read_with_their_names():
+    failures = failures_from_report(FIXTURES / "junit.xml")
+    assert sorted(f["test"] for f in failures) == [
+        "tests/test_web_response.py::test_last_modified_datetime_and_timestamp_round_consistently",
+        "tests/test_web_response.py::test_last_modified_reset",
+        "tests/test_web_response.py::test_last_modified_timestamp",
+    ]
+    assert all("TypeError" in f["text"] for f in failures)
+    assert not any(f["collection"] for f in failures)
+
+
+def test_a_failure_caused_by_the_change():
+    new, old = _always(False, "AssertionError"), _always(True)
+    [result] = investigate(
+        failures=[{"test": "tests/test_a.py::test_x", "text": "AssertionError", "collection": False}],
+        run_new=new,
+        run_old=old,
+        ran_changed_line={"tests/test_a.py::test_x"},
+        history=[],
+    )
+    assert result["verdict"] == CAUSED
+    assert len(new.calls) == NEW_RERUNS and len(old.calls) == OLD_RUNS  # type: ignore[attr-defined]
+    assert result["turns_mark_red"] and result["ai_explains"]
+
+
+def test_a_known_flaky_failure():
+    flips = iter([(False, "boom"), (True, ""), (True, "")])
+    [result] = investigate(
+        failures=[{"test": "tests/test_run_app.py::test_flaky", "text": "boom", "collection": False}],
+        run_new=lambda test: next(flips),
+        run_old=_always(True),
+        ran_changed_line=set(),
+        history=[{"not_passed": {"tests/test_run_app.py::test_flaky": "failed"}}],
+    )
+    assert result["verdict"] == FLAKY_KNOWN
+    assert result["evidence"]["failed_on_main_runs"] == 1
+    assert not result["turns_mark_red"]
+
+
+def test_environment_needs_the_same_named_problem_on_the_old_code():
+    text = "OSError: [Errno 28] No space left on device"
+    [result] = investigate(
+        failures=[{"test": "tests/test_a.py::test_y", "text": text, "collection": False}],
+        run_new=_always(False, text),
+        run_old=_always(False, text),
+        ran_changed_line=set(),
+        history=[],
+    )
+    assert result["verdict"] == ENVIRONMENT
+
+
+def test_a_large_group_is_investigated_through_three_members():
+    failures = [
+        {
+            "test": f"tests/test_a.py::test_{n}",
+            "text": "ConnectionResetError: [Errno 104]",
+            "collection": False,
+        }
+        for n in range(12)
+    ]
+    new = _always(False, "ConnectionResetError: [Errno 104]")
+    results = investigate(
+        failures=failures, run_new=new, run_old=_always(True), ran_changed_line=set(), history=[]
+    )
+    assert len(results) == 12
+    assert len(new.calls) == 3 * NEW_RERUNS  # type: ignore[attr-defined]
+    assert {r["verdict"] for r in results} == {CAUSED}
+    assert results[-1]["evidence"]["grouped_with"] == [f"tests/test_a.py::test_{n}" for n in range(3)]
+
+
+def test_without_the_old_code_the_verdict_is_undetermined_not_guessed():
+    [result] = investigate(
+        failures=[{"test": "tests/test_a.py::test_z", "text": "AssertionError", "collection": False}],
+        run_new=_always(False, "AssertionError"),
+        run_old=None,
+        ran_changed_line=set(),
+        history=[],
+    )
+    assert result["verdict"] == UNDETERMINED

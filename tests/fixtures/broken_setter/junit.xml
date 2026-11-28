@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="aiohttp_test_suite" errors="0" failures="3" skipped="0" tests="12" time="0.192" timestamp="2026-11-28T19:43:40.721269+05:30" hostname="redacted"><testcase classname="tests.test_web_response" name="test_last_modified_initial" file="tests/test_web_response.py" line="256" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string" file="tests/test_web_response.py" line="261" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_timestamp" file="tests/test_web_response.py" line="269" time="0.000"><failure message="TypeError: Unsupported type for last_modified: int">def test_last_modified_timestamp() -&gt; None:
+        resp = web.StreamResponse()
+    
+        dt = datetime.datetime(1970, 1, 1, 0, 0, 0, 0, datetime.UTC)
+    
+&gt;       resp.last_modified = 0
+        ^^^^^^^^^^^^^^^^^^
+
+dt         = datetime.datetime(1970, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)
+resp       = &lt;StreamResponse OK not prepared&gt;
+
+tests/test_web_response.py:275: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;StreamResponse OK not prepared&gt;, value = 0
+
+    @last_modified.setter
+    def last_modified(
+        self, value: int | float | datetime.datetime | str | None
+    ) -&gt; None:
+        if value is None:
+            self._headers.pop(hdrs.LAST_MODIFIED, None)
+        elif isinstance(value, datetime.datetime):
+            if value.utcoffset() is None:
+                warnings.warn(
+                    DeprecationWarning(
+                        "'last_modified' property received an offset-naive datetime, "
+                        "which is interpreted as UTC. This will raise an error in "
+                        "a future version. Please specify a timezone for your "
+                        "datetime object."
+                    ),
+                    stacklevel=2,
+                )
+            if value.microsecond:
+                value = value.replace(microsecond=0) + datetime.timedelta(seconds=1)
+            self._headers[hdrs.LAST_MODIFIED] = time.strftime(
+                "%a, %d %b %Y %H:%M:%S GMT", value.utctimetuple()
+            )
+        elif isinstance(value, str):
+            self._headers[hdrs.LAST_MODIFIED] = value
+        else:
+            msg = f"Unsupported type for last_modified: {type(value).__name__}"  # type: ignore[unreachable]
+&gt;           raise TypeError(msg)
+E           TypeError: Unsupported type for last_modified: int
+
+msg        = 'Unsupported type for last_modified: int'
+self       = &lt;StreamResponse OK not prepared&gt;
+value      = 0
+
+aiohttp/web_response.py:284: TypeError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_datetime" file="tests/test_web_response.py" line="281" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_datetime_and_timestamp_round_consistently" file="tests/test_web_response.py" line="290" time="0.000"><failure message="TypeError: Unsupported type for last_modified: float">def test_last_modified_datetime_and_timestamp_round_consistently() -&gt; None:
+        dt = datetime.datetime(2020, 12, 2, 9, 51, 2, 500000, datetime.UTC)
+    
+        resp_dt = web.StreamResponse()
+        resp_dt.last_modified = dt
+    
+        resp_ts = web.StreamResponse()
+&gt;       resp_ts.last_modified = dt.timestamp()
+        ^^^^^^^^^^^^^^^^^^^^^
+
+dt         = datetime.datetime(2020, 12, 2, 9, 51, 2, 500000, tzinfo=datetime.timezone.utc)
+resp_dt    = &lt;StreamResponse OK not prepared&gt;
+resp_ts    = &lt;StreamResponse OK not prepared&gt;
+
+tests/test_web_response.py:298: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;StreamResponse OK not prepared&gt;, value = 1606902662.5
+
+    @last_modified.setter
+    def last_modified(
+        self, value: int | float | datetime.datetime | str | None
+    ) -&gt; None:
+        if value is None:
+            self._headers.pop(hdrs.LAST_MODIFIED, None)
+        elif isinstance(value, datetime.datetime):
+            if value.utcoffset() is None:
+                warnings.warn(
+                    DeprecationWarning(
+                        "'last_modified' property received an offset-naive datetime, "
+                        "which is interpreted as UTC. This will raise an error in "
+                        "a future version. Please specify a timezone for your "
+                        "datetime object."
+                    ),
+                    stacklevel=2,
+                )
+            if value.microsecond:
+                value = value.replace(microsecond=0) + datetime.timedelta(seconds=1)
+            self._headers[hdrs.LAST_MODIFIED] = time.strftime(
+                "%a, %d %b %Y %H:%M:%S GMT", value.utctimetuple()
+            )
+        elif isinstance(value, str):
+            self._headers[hdrs.LAST_MODIFIED] = value
+        else:
+            msg = f"Unsupported type for last_modified: {type(value).__name__}"  # type: ignore[unreachable]
+&gt;           raise TypeError(msg)
+E           TypeError: Unsupported type for last_modified: float
+
+msg        = 'Unsupported type for last_modified: float'
+self       = &lt;StreamResponse OK not prepared&gt;
+value      = 1606902662.5
+
+aiohttp/web_response.py:284: TypeError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_reset" file="tests/test_web_response.py" line="307" time="0.000"><failure message="TypeError: Unsupported type for last_modified: int">def test_last_modified_reset() -&gt; None:
+        resp = web.StreamResponse()
+    
+&gt;       resp.last_modified = 0
+        ^^^^^^^^^^^^^^^^^^
+
+resp       = &lt;StreamResponse OK not prepared&gt;
+
+tests/test_web_response.py:311: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;StreamResponse OK not prepared&gt;, value = 0
+
+    @last_modified.setter
+    def last_modified(
+        self, value: int | float | datetime.datetime | str | None
+    ) -&gt; None:
+        if value is None:
+            self._headers.pop(hdrs.LAST_MODIFIED, None)
+        elif isinstance(value, datetime.datetime):
+            if value.utcoffset() is None:
+                warnings.warn(
+                    DeprecationWarning(
+                        "'last_modified' property received an offset-naive datetime, "
+                        "which is interpreted as UTC. This will raise an error in "
+                        "a future version. Please specify a timezone for your "
+                        "datetime object."
+                    ),
+                    stacklevel=2,
+                )
+            if value.microsecond:
+                value = value.replace(microsecond=0) + datetime.timedelta(seconds=1)
+            self._headers[hdrs.LAST_MODIFIED] = time.strftime(
+                "%a, %d %b %Y %H:%M:%S GMT", value.utctimetuple()
+            )
+        elif isinstance(value, str):
+            self._headers[hdrs.LAST_MODIFIED] = value
+        else:
+            msg = f"Unsupported type for last_modified: {type(value).__name__}"  # type: ignore[unreachable]
+&gt;           raise TypeError(msg)
+E           TypeError: Unsupported type for last_modified: int
+
+msg        = 'Unsupported type for last_modified: int'
+self       = &lt;StreamResponse OK not prepared&gt;
+value      = 0
+
+aiohttp/web_response.py:284: TypeError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_invalid_type" file="tests/test_web_response.py" line="315" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string_invalid[xxyyzz]" file="tests/test_web_response.py" line="322" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string_invalid[Tue, 08 Oct 4446413 00:56:40 GMT]" file="tests/test_web_response.py" line="322" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string_invalid[Tue, 08 Oct 2000 00:56:80 GMT]" file="tests/test_web_response.py" line="322" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_naive_datetime_deprecated[no-tzinfo]" file="tests/test_web_response.py" line="415" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_naive_datetime_deprecated[tzinfo-without-offset]" file="tests/test_web_response.py" line="415" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

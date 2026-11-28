@@ -12,6 +12,12 @@ WHAT this file does
         history.json      the last 50 full runs on the main code (only non-passing tests stored)
         packages.txt      the installed packages of this run, copied as given
 
+    receipts investigate --run-dir receipts-out --record record
+        (step 5, first half) for every failed chosen test: reruns alone (3 on the
+        new code, 2 on the old code), the changed-line check, the history, and
+        the verdict; writes receipts-out/investigation.json. The old code is set
+        up only when something failed.
+
     receipts choose --record record/ --base <sha> --head HEAD --out choice/
         (step 3) writes choice/choice.json (the chosen tests with their reasons, or
         "every test") and choice/pytest-args.txt (one pytest target per line, for
@@ -40,12 +46,14 @@ import argparse
 import gzip
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 from receipts.box import Layout, freeze_command, install_command, pytest_command, run_box
 from receipts.changes import find_changes
 from receipts.choose import choose_tests
+from receipts.investigate import box_runner, failures_from_report, investigate, tests_that_ran_lines
 from receipts.record import add_to_history, build_test_map, read_junit
 from receipts.settings import load_settings
 
@@ -106,7 +114,8 @@ def _choose(args: argparse.Namespace) -> int:
         "targets": {target: reasons for target, reasons in sorted(choice.targets.items())},
         "changed_files": [
             {"path": f.path, "kind": f.kind, "status": f.status, "functions": sorted(f.functions),
-             "outside_functions": f.outside_functions, "new_functions": sorted(f.new_functions)}
+             "outside_functions": f.outside_functions, "new_functions": sorted(f.new_functions),
+             "added_lines": f.added_lines if f.kind == "code" else []}
             for f in changes.files
         ],
         "total_tests_in_map": len(test_map["tests"]) + len(test_map.get("unmapped_tests", [])),
@@ -115,6 +124,69 @@ def _choose(args: argparse.Namespace) -> int:
     (args.out / "pytest-args.txt").write_text("".join(f"{t}\n" for t in choice.pytest_targets()))
     chosen = "every test" if choice.everything else f"{len(choice.targets)} targets"
     print(f"changed files: {len(changes.files)}; chosen: {chosen}")
+    return 0
+
+
+def _prepare_old_code(base: str, base_dir: Path, settings: Path) -> bool:
+    """Check out the old code next to the new code (a git worktree) and install its packages in the box.
+
+    The settings file comes from the pull request's own checkout: an old commit
+    of the project may not have Receipts' settings file at all.
+    """
+    steps = [
+        ["git", "worktree", "add", "--force", "--detach", str(base_dir), base],
+        ["git", "-C", str(base_dir), "submodule", "update", "--init", "--depth", "1"],
+    ]
+    for step in steps:
+        if subprocess.run(step, check=False).returncode != 0:
+            return False
+    install = subprocess.run(
+        ["receipts", "box", "--settings", str(settings), "install"], cwd=base_dir, check=False
+    )
+    return install.returncode == 0
+
+
+def _investigate(args: argparse.Namespace) -> int:
+    out = args.run_dir / "investigation.json"
+    report = args.run_dir / "chosen.xml"
+    failures = failures_from_report(report) if report.exists() else []
+    if not failures:
+        out.write_text(json.dumps({"failures": []}, indent=1) + "\n")
+        print("no failed tests: nothing to investigate")
+        return 0
+
+    choice = json.loads((args.run_dir / "choice.json").read_text())
+    changed_lines = {f["path"]: f["added_lines"] for f in choice["changed_files"] if f.get("added_lines")}
+    ran_changed = tests_that_ran_lines(args.run_dir / "chosen.coverage", changed_lines)
+    history_file = args.record / "history.json"
+    history = json.loads(history_file.read_text()) if history_file.exists() else []
+
+    settings = args.settings.resolve()
+    box_cli = ["receipts", "box", "--settings", str(settings)]
+    new_dir = Path.cwd()
+    (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
+    run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
+
+    base_dir = new_dir / ".receipts-old-code"
+    run_old = None
+    if _prepare_old_code(choice["base"], base_dir, settings):
+        (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
+        run_old = box_runner(box_cli, base_dir, base_dir / ".receipts-reruns")
+    else:
+        print("the old code could not be set up: verdicts that need it will be 'undetermined'")
+
+    old_code_loads = None
+    if run_old and any(f["collection"] for f in failures):
+        first = next(f for f in failures if f["collection"])
+        old_code_loads, _ = run_old(first["test"].split("::")[0])
+
+    results = investigate(
+        failures=failures, run_new=run_new, run_old=run_old,
+        ran_changed_line=ran_changed, history=history, old_code_loads=old_code_loads,
+    )  # fmt: skip
+    out.write_text(json.dumps({"failures": results}, indent=1) + "\n")
+    for result in results:
+        print(f"{result['test']}: {result['verdict']}")
     return 0
 
 
@@ -145,6 +217,16 @@ def main(argv: list[str] | None = None) -> int:
     choose.add_argument("--widen", type=int, default=0, help="widening after a miss: 0, 1 or 2 (step 10)")
     choose.add_argument("--out", type=Path, required=True, help="folder to write choice.json into")
     choose.set_defaults(handler=_choose)
+
+    investigate_cmd = commands.add_parser(
+        "investigate", help="step 5, first half: evidence and verdict per failure"
+    )
+    investigate_cmd.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"))
+    investigate_cmd.add_argument(
+        "--run-dir", type=Path, required=True, help="folder with choice.json and chosen.xml"
+    )
+    investigate_cmd.add_argument("--record", type=Path, required=True, help="folder with history.json")
+    investigate_cmd.set_defaults(handler=_investigate)
 
     # `receipts box install | pytest [args...] | freeze --out FILE`
     # The sealed box (receipts.box), configured by the project's .github/receipts.toml.
