@@ -214,3 +214,12 @@ def test_evidence_is_numbered_and_names_where_the_test_stopped():
     assert len(items) == 7
     assert items[1] == f"Where the test stopped: {PATH}:269"
     assert "became 'if value.utcoffset() is not None:'" in items[6]
+
+
+def test_the_days_ai_spend_is_added_up_and_old_days_dropped():
+    from receipts.memory import add_spend, spent_today
+
+    spend = add_spend({"2026-10-01": 3.0}, "2026-11-29", 1.25)
+    spend = add_spend(spend, "2026-11-29", 0.5)
+    assert spent_today(spend, "2026-11-29") == 1.75
+    assert "2026-10-01" not in spend  # older than 30 days

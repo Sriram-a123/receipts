@@ -423,9 +423,15 @@ def _publish(args: argparse.Namespace) -> int:
         return 0
     print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
     if args.memory_out:
+        from receipts.memory import add_spend
+
         args.memory_out.mkdir(parents=True, exist_ok=True)
         updated = remember(memory, pull, run.investigation, today)
         (args.memory_out / "memory.json").write_text(json.dumps(updated) + "\n")
+        spend_file = args.memory_in / "spend.json" if args.memory_in else None
+        spend = json.loads(spend_file.read_text()) if spend_file and spend_file.exists() else {}
+        cost = float((run.think or {}).get("cost_usd") or 0.0)
+        (args.memory_out / "spend.json").write_text(json.dumps(add_spend(spend, today, cost)) + "\n")
     mark(*mark_for(run))
     return 0
 
@@ -610,6 +616,7 @@ def _ledger(args: argparse.Namespace) -> int:
 SMALL_MODEL = "claude-sonnet-5-5"  # page 02: every small call (the note, its checks, claims, explanations)
 WRITER_MODEL = "claude-opus-5-5"  # page 02: the test-writing agent of step 7.2
 AI_BUDGET_USD = 2.0  # page 02: the hard limit for one pull request, by default
+DAILY_LIMIT_USD = 10.0  # page 02: a limit for each day, for all pull requests together
 
 
 def _fetch_issue(repo: str, number: str) -> str:
@@ -732,7 +739,17 @@ def _think(args: argparse.Namespace) -> int:
     issue_number = linked_issue(pull.get("body") or "")
     issue_text = _fetch_issue(args.repo, issue_number) if issue_number and args.repo else ""
 
-    budget = Budget(limit_usd=args.budget)
+    # Page 02: a limit for each pull request AND a limit for each day (all pull requests together). The day's
+    # spend is kept by the publisher next to the failure memory; this job only reads it.
+    from datetime import date
+
+    from receipts.memory import spent_today
+
+    spend = json.loads(args.spend_file.read_text()) if args.spend_file and args.spend_file.exists() else {}
+    left_today = max(0.0, args.daily_limit - spent_today(spend, date.today().isoformat()))
+    if args.real_calls and left_today <= 0:
+        return stop(f"today's AI limit of ${args.daily_limit:.2f} for all pull requests is reached")
+    budget = Budget(limit_usd=min(args.budget, left_today))
     small = ClaudeModel(
         model=SMALL_MODEL, max_budget_usd=0.5, allow_real_calls=args.real_calls, budget=budget
     )
@@ -861,6 +878,12 @@ def main(argv: list[str] | None = None) -> int:
         "--budget", type=float, default=AI_BUDGET_USD, help="dollars this pull request may spend"
     )
     think.add_argument("--real-calls", action="store_true", help="allow real model calls (off by default)")
+    think.add_argument(
+        "--spend-file", type=Path, help="the day's AI spend so far (spend.json, from the publisher)"
+    )
+    think.add_argument(
+        "--daily-limit", type=float, default=DAILY_LIMIT_USD, help="dollars per day, all pull requests"
+    )
     think.add_argument("--out", type=Path, required=True, help="folder to write think.json into")
     think.set_defaults(handler=_think)
 

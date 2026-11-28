@@ -1,6 +1,8 @@
 """Step 5.5, "Link, remember, and never hide": the failure memory across pull requests (no AI).
 
 WHAT this file does
+    - `spent_today` / `add_spend`: the AI money spent per day by all pull
+      requests together, so the AI job can stop at the daily limit.
     - `remember(memory, pull, failures, day)`: adds this pull request's failures,
       each reduced to its skeleton (receipts.verdicts.failure_signature: file
       places, numbers and addresses taken out), with its verdict and the day.
@@ -60,3 +62,16 @@ def seen_elsewhere(memory: list[dict[str, Any]], signature: str, pull: int, day:
     pulls = {m.get("pull") for m in memory if m.get("signature") == signature and m.get("pull") != pull
              and str(m.get("day", "")) >= since}  # fmt: skip
     return len(pulls)
+
+
+def spent_today(spend: dict[str, float], day: str) -> float:
+    """What the AI work of all pull requests has cost so far today (page 02: a limit for each day)."""
+    return float(spend.get(day, 0.0)) if isinstance(spend, dict) else 0.0
+
+
+def add_spend(spend: dict[str, float], day: str, amount: float) -> dict[str, float]:
+    """Add one pull request's AI cost to its day; days older than 30 are dropped."""
+    oldest = (date.fromisoformat(day) - timedelta(days=KEEP_DAYS)).isoformat()
+    kept = {d: float(v) for d, v in (spend or {}).items() if isinstance(d, str) and d >= oldest}
+    kept[day] = round(kept.get(day, 0.0) + max(0.0, float(amount or 0.0)), 4)
+    return kept
