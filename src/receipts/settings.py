@@ -63,9 +63,11 @@ class BoxSettings:
 class Settings:
     package_prefix: str
     box: BoxSettings
+    # Tests the project wants run on every pull request, whatever changed (page 02, step 3.2).
+    always_run: list[str] = field(default_factory=list)
 
 
-_TOP_KEYS = {"package_prefix", "box"}
+_TOP_KEYS = {"package_prefix", "box", "always_run"}
 _BOX_KEYS = {"image", "install", "pytest_args", "env"}
 
 
@@ -94,7 +96,12 @@ def parse_settings(text: str) -> Settings:
     if not (isinstance(env, dict) and all(isinstance(v, str) for v in env.values())):
         raise SettingsError("box.env values must be strings")
 
+    always_run = data.get("always_run", [])
+    if not (isinstance(always_run, list) and all(isinstance(t, str) for t in always_run)):
+        raise SettingsError("always_run must be a list of pytest test names or paths")
+
     return Settings(
+        always_run=list(always_run),
         package_prefix=prefix,
         box=BoxSettings(image=image, install=list(install), pytest_args=list(pytest_args), env=dict(env)),
     )

@@ -1,0 +1,10 @@
+[
+ {
+  "commit": "c172ee9afa2db040048f0604202e99b7c7c960de",
+  "totals": {
+   "passed": 5150,
+   "skipped": 470
+  },
+  "not_passed": {}
+ }
+]
