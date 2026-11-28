@@ -1,0 +1,310 @@
+"""Step 9, "Post one comment": turn a run's files into one comment and post it.
+
+WHAT this file does
+    - `load_run(folder)` reads the files the run job kept (choice.json,
+      investigation.json, the JUnit reports, timings.txt) as DATA, checking their
+      shape and size first.
+    - `render(run, ...)` builds the comment: a first line that sums up, then the
+      parts known so far ("Existing tests", "Failures"; the parts for written
+      tests and the release note are added by later steps), then a footer with
+      a link to the run, where every line can be checked.
+    - `find_pull_request(...)` finds the pull request the run belongs to.
+    - `post_or_update(...)` posts the comment, or edits Receipts' earlier comment
+      on the same pull request, so there is only ever one.
+
+WHY it exists
+    Only now does anything become visible. Everything before this runs silently;
+    a developer sees one comment, and a reviewer can click through to the runs.
+
+WHY this particular way (page 02, step 9; the design's security section)
+    - This code runs in the publisher job, which holds the ONLY token that can
+      write to the pull request, and never checks out or runs the pull request's
+      code. The run's files were produced by code the pull request controls, so
+      they are treated as untrusted data: size-capped, shape-checked, and every
+      piece of their text is escaped before it enters the comment.
+    - The pull request is found from GitHub's own record of the finished run
+      (its commit, branch and repository), never from a number written in the
+      run's files: on a stranger's pull request those files could name somebody
+      else's pull request. Exactly one open pull request must match, or nothing
+      is posted.
+    - Mentions ("@name") are defused and links are not taken from the files, so
+      a comment can never notify people or point elsewhere because of what a
+      pull request wrote into a test name or an error message.
+    - One comment per pull request, found by an invisible marker, edited in place
+      on every new push.
+
+EXAMPLE
+    run = load_run(Path("receipts-run"))
+    body = render(run, run_url="https://github.com/o/r/actions/runs/1", head_sha="3f9c2ab...")
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree
+
+from receipts.record import node_id
+
+MARKER = "<!-- receipts:comment -->"
+MAX_FILE_BYTES = 20_000_000  # a run's files are refused above this size
+MAX_TEXT = 600  # characters of a failure's text shown in the comment
+MAX_FAILURES_SHOWN = 20
+
+
+class RunFilesError(ValueError):
+    """A run's files are missing, too large or of the wrong shape: nothing is posted."""
+
+
+@dataclass
+class TestCounts:
+    total: int = 0
+    passed: int = 0
+    failed: int = 0
+    skipped: int = 0
+    failed_tests: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RunResults:
+    choice: dict[str, Any]
+    chosen: TestCounts
+    full: TestCounts | None
+    investigation: list[dict[str, Any]]
+    timings: dict[str, int]
+
+
+def _read_json(path: Path) -> Any:
+    if not path.exists():
+        raise RunFilesError(f"{path.name} is missing")
+    if path.stat().st_size > MAX_FILE_BYTES:
+        raise RunFilesError(f"{path.name} is larger than allowed")
+    return json.loads(path.read_text())
+
+
+def _count(report: Path) -> TestCounts:
+    if path_too_large(report):
+        raise RunFilesError(f"{report.name} is larger than allowed")
+    counts = TestCounts()
+    for testcase in ElementTree.parse(report).iter("testcase"):
+        counts.total += 1
+        tags = {child.tag for child in testcase}
+        if tags & {"failure", "error"}:
+            counts.failed += 1
+            counts.failed_tests.append(node_id(testcase))
+        elif "skipped" in tags:
+            counts.skipped += 1
+        else:
+            counts.passed += 1
+    return counts
+
+
+def path_too_large(path: Path) -> bool:
+    return path.stat().st_size > MAX_FILE_BYTES
+
+
+def load_run(folder: Path) -> RunResults:
+    """Read and check the run job's files; raise RunFilesError if anything is wrong."""
+    choice = _read_json(folder / "choice.json")
+    if not isinstance(choice, dict) or not isinstance(choice.get("targets"), dict):
+        raise RunFilesError("choice.json has the wrong shape")
+    chosen_report = folder / "chosen.xml"
+    if not chosen_report.exists():
+        raise RunFilesError("chosen.xml is missing")
+    full_report = folder / "full.xml"
+    investigation_file = folder / "investigation.json"
+    investigation = _read_json(investigation_file).get("failures", []) if investigation_file.exists() else []
+    if not isinstance(investigation, list):
+        raise RunFilesError("investigation.json has the wrong shape")
+    timings: dict[str, int] = {}
+    timings_file = folder / "timings.txt"
+    if timings_file.exists() and not path_too_large(timings_file):
+        for line in timings_file.read_text().splitlines():
+            key, _, value = line.partition("=")
+            if re.fullmatch(r"[a-z_]+", key) and value.strip().lstrip("-").isdigit():
+                timings[key] = int(value)
+    return RunResults(
+        choice=choice,
+        chosen=_count(chosen_report),
+        full=_count(full_report) if full_report.exists() else None,
+        investigation=investigation,
+        timings=timings,
+    )
+
+
+def safe(text: str, limit: int = 200) -> str:
+    """Text from a run's files, made harmless for the comment: no mentions, no markup, capped."""
+    text = text.replace("\r", " ").replace("`", "'")
+    text = re.sub(r"@(?=\w)", "@\u200b", text)  # a zero-width space stops GitHub from notifying anyone
+    text = text.replace("<", "&lt;").replace(">", "&gt;")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _duration(seconds: int | None) -> str:
+    if seconds is None:
+        return "an unknown time"
+    minutes, rest = divmod(seconds, 60)
+    return f"{minutes} min {rest} s" if minutes else f"{rest} s"
+
+
+def _reason_groups(targets: dict[str, list[str]]) -> list[tuple[str, int]]:
+    """'runs aiohttp/x.py::f' reasons are grouped by their kind for the comment."""
+    groups: dict[str, int] = {}
+    for reasons in targets.values():
+        first = reasons[0] if reasons else "chosen"
+        groups[first] = groups.get(first, 0) + 1
+    return sorted(groups.items(), key=lambda item: -item[1])
+
+
+VERDICT_WORDS = {
+    "caused": "Caused by this change",
+    "caused: cannot start": "Caused by this change: the tests cannot start",
+    "caused: test order": "Caused by this change (test order)",
+    "already failing": "Already failing before this change",
+    "environment": "Environment, not the code",
+    "flaky, known": "Flaky, and known before this change",
+    "flaky, not linked": "Flaky, not linked to the changed lines",
+    "flaky, may be new": "Flaky, and may be new: worth a look",
+    "undetermined": "Undetermined: the evidence is shown as it is",
+}
+
+
+def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
+    choice = run.choice
+    total = run.full.total if run.full else None
+    chosen = run.chosen
+    caused = [f for f in run.investigation if str(f.get("verdict", "")).startswith("caused")]
+    worth_a_look = [f for f in run.investigation if f.get("verdict") in ("flaky, may be new", "undetermined")]
+
+    # The first line: what a reviewer needs most.
+    if choice.get("everything"):
+        ran = f"All {chosen.total:,} tests ran"
+    else:
+        ran = f"{chosen.total:,} of {total:,} tests ran" if total else f"{chosen.total:,} chosen tests ran"
+    if chosen.failed == 0:
+        summary = f"{ran}: all passed."
+    else:
+        summary = f"{ran}: {chosen.passed:,} passed, {chosen.failed:,} failed"
+        if caused:
+            summary += f", {len(caused)} caused by this change."
+        elif worth_a_look:
+            summary += f"; {len(worth_a_look)} worth a look."
+        else:
+            summary += ", none caused by this change."
+
+    lines = [MARKER, f"### Receipts for `{safe(head_sha[:7])}`", "", f"**In short:** {summary}", ""]
+
+    # Existing tests: steps 3 and 4.
+    lines += ["#### Existing tests", ""]
+    if choice.get("everything"):
+        reasons = (
+            "; ".join(safe(r) for r in choice.get("reasons_for_everything", []))
+            or "a change that can affect anything"
+        )
+        lines.append(f"Every test ran, because: {reasons}.")
+    else:
+        took = _duration(run.timings.get("chosen_seconds"))
+        full_took = run.timings.get("full_seconds")
+        line = f"Ran {chosen.total:,} chosen tests in {took}"
+        line += f" (all {total:,} take {_duration(full_took)})." if total and full_took else "."
+        lines.append(line)
+        for reason, count in _reason_groups(choice.get("targets", {}))[:6]:
+            lines.append(f"- {count:,}: {safe(reason, 160)}")
+    if run.full is not None:
+        not_chosen_failed = [t for t in run.full.failed_tests if not _was_chosen(t, choice)]
+        if not not_chosen_failed:
+            lines.append(
+                f"- Trial period: every test also ran ({run.full.total:,}). No test that was left out failed."
+            )
+        else:
+            lines.append(
+                f"- Trial period: every test also ran. {len(not_chosen_failed)} test(s) left out failed;"
+                " each is being checked as a possible miss."
+            )
+    lines.append("")
+
+    # Failures: step 5.
+    lines += ["#### Failures", ""]
+    if not run.investigation and chosen.failed == 0:
+        lines.append("None.")
+    for failure in run.investigation[:MAX_FAILURES_SHOWN]:
+        verdict = VERDICT_WORDS.get(str(failure.get("verdict")), "Undetermined")
+        evidence = failure.get("evidence", {})
+        lines.append(f"- `{safe(str(failure.get('test', '')), 180)}`: **{verdict}**")
+        details = _evidence_line(evidence)
+        if details:
+            lines.append(f"  - {details}")
+    if len(run.investigation) > MAX_FAILURES_SHOWN:
+        lines.append(f"- … and {len(run.investigation) - MAX_FAILURES_SHOWN} more; see the run.")
+    lines += [
+        "",
+        "---",
+        (
+            f"<sub>Every line above comes from a run: [see the run]({run_url}). "
+            "Receipts is in its trial period: it changes nothing for this project.</sub>"
+        ),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _evidence_line(evidence: dict[str, Any]) -> str:
+    parts = []
+    new = evidence.get("new_reruns_passed")
+    old = evidence.get("old_runs_passed")
+    if new:
+        parts.append(f"passed {sum(1 for x in new if x)} of {len(new)} reruns on the new code")
+    if old:
+        parts.append(f"{sum(1 for x in old if x)} of {len(old)} on the old code")
+    if "ran_changed_line" in evidence:
+        parts.append(
+            "runs changed lines" if evidence["ran_changed_line"] else "runs none of the changed lines"
+        )
+    if evidence.get("failed_on_main_runs"):
+        parts.append(f"failed on the main code in {evidence['failed_on_main_runs']} recent full runs")
+    if evidence.get("environment"):
+        parts.append(f"environment: {safe(str(evidence['environment']))}")
+    if evidence.get("grouped_with"):
+        parts.append("same error as the investigated tests of its group")
+    return "; ".join(parts)
+
+
+def _was_chosen(test: str, choice: dict[str, Any]) -> bool:
+    if choice.get("everything"):
+        return True
+    targets = choice.get("targets", {})
+    if test in targets:
+        return True
+    return any(test.startswith((t.rstrip("/") + "/", t + "::")) for t in targets)
+
+
+def _gh(args: list[str], payload: dict[str, Any] | None = None) -> Any:
+    completed = subprocess.run(
+        ["gh", "api", *args, *(["--input", "-"] if payload is not None else [])],
+        input=json.dumps(payload) if payload is not None else None,
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    if completed.returncode != 0:
+        raise RuntimeError(f"gh api {' '.join(args)} failed: {completed.stderr.strip()}")
+    return json.loads(completed.stdout) if completed.stdout.strip() else None
+
+
+def find_pull_request(repo: str, *, head_sha: str, head_branch: str, head_owner: str) -> int | None:
+    """The one open pull request whose head is that branch, in that repository, at exactly that commit."""
+    pulls = _gh([f"repos/{repo}/pulls?state=open&head={head_owner}:{head_branch}&per_page=100"])
+    matching = [p["number"] for p in pulls if p["head"]["sha"] == head_sha]
+    return matching[0] if len(matching) == 1 else None
+
+
+def post_or_update(repo: str, pull_number: int, body: str) -> str:
+    """Edit Receipts' earlier comment on the pull request, or post a new one."""
+    comments = _gh([f"repos/{repo}/issues/{pull_number}/comments?per_page=100"])
+    mine = [c for c in comments if MARKER in c.get("body", "") and c["user"]["type"] == "Bot"]
+    if mine:
+        _gh(["-X", "PATCH", f"repos/{repo}/issues/comments/{mine[0]['id']}"], {"body": body})
+        return "updated"
+    _gh(["-X", "POST", f"repos/{repo}/issues/{pull_number}/comments"], {"body": body})
+    return "posted"

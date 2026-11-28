@@ -1,0 +1,501 @@
+{
+ "base": "c172ee9afa2db040048f0604202e99b7c7c960de",
+ "head": "HEAD",
+ "everything": false,
+ "reasons_for_everything": [],
+ "targets": {
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_response[ssl-large]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_response[ssl-small]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_response[tcp-large]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_response[tcp-small]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_response_not_modified": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_sendfile_fallback_response[ssl-large]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_sendfile_fallback_response[ssl-small]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_sendfile_fallback_response[tcp-large]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_benchmarks_web_fileresponse.py::test_simple_web_file_sendfile_fallback_response[tcp-small]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_functional.py::test_subapp_reverse_static_url": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_datetime": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_datetime_and_timestamp_round_consistently": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_invalid_type": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_naive_datetime_deprecated[no-tzinfo]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_naive_datetime_deprecated[tzinfo-without-offset]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_reset": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_string": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_response.py::test_last_modified_timestamp": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile.py::test_file_response_sends_headers_immediately": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile.py::test_gzip_if_header_not_present_and_file_available": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile.py::test_gzip_if_header_not_present_and_file_not_available": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile.py::test_gzip_if_header_present_and_file_not_available": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile.py::test_status_controlled_by_user": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile.py::test_using_gzip_if_header_present_and_file_available": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_sendfile_after_client_disconnect": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_charset[hello.html-UTF-8-text/html; charset=utf-8]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_charset[hello.txt-koi8-r-text/plain; charset=koi8-r]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_charset[hello.txt-utf-8-text/plain; charset=utf-8]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_charset_keeps_explicit_content_type": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_charset_not_applied_to_non_text[data.bin-application/octet-stream]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_charset_not_applied_to_non_text[data.json-application/json]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_compression[isal.isal_zlib-no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_compression[isal.isal_zlib-sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_compression[zlib-no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_compression[zlib-sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_compression[zlib_ng.zlib_ng-no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_compression[zlib_ng.zlib_ng-sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type[no_sendfile-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type[no_sendfile-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type[sendfile-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type[sendfile-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type_compress[no_sendfile-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type_compress[no_sendfile-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type_compress[sendfile-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_custom_content_type_compress[sendfile-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_huge": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_huge_cancel": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_huge_error": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match[no_sendfile-Fri, 31 Dec 0000 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match[no_sendfile-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match[sendfile-Fri, 31 Dec 0000 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match[sendfile-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match_custom_tags[no_sendfile-etags0-200-Fri, 31 Dec 0000 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match_custom_tags[no_sendfile-etags0-200-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match_custom_tags[sendfile-etags0-200-Fri, 31 Dec 0000 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_match_custom_tags[sendfile-etags0-200-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since_future_date[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since_future_date[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since_invalid_date[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since_invalid_date[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since_past_date[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_modified_since_past_date[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[no_sendfile-additional_etags0-Fri, 31 Dec 9999 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[no_sendfile-additional_etags0-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[no_sendfile-additional_etags1-Fri, 31 Dec 9999 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[no_sendfile-additional_etags1-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[sendfile-additional_etags0-Fri, 31 Dec 9999 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[sendfile-additional_etags0-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[sendfile-additional_etags1-Fri, 31 Dec 9999 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match[sendfile-additional_etags1-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match_star[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match_star[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match_weak[no_sendfile-Fri, 31 Dec 9999 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match_weak[no_sendfile-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match_weak[sendfile-Fri, 31 Dec 9999 23:59:59 GMT]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_none_match_weak[sendfile-]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_etag_match_with_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_etag_match_with_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_future_without_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_future_without_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_invalid_date[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_invalid_date[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[no_sendfile-date]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[no_sendfile-list]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[no_sendfile-unquoted]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[no_sendfile-unterminated]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[sendfile-date]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[sendfile-list]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[sendfile-unquoted]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_malformed_with_range[sendfile-unterminated]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_matching_date_with_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_matching_date_with_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_past_with_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_past_with_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_past_without_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_past_without_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_stale_etag_with_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_range_stale_etag_with_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_unmodified_since_future_with_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_unmodified_since_future_with_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_unmodified_since_future_without_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_unmodified_since_future_without_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_unmodified_since_invalid_date[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_if_unmodified_since_invalid_date[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_ok[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_ok[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_ok_string_path[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_ok_string_path[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_range[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_range[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_range_end_bigger_than_size[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_range_end_bigger_than_size[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_range_tail[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_range_tail[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_ssl": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_encoding[no_sendfile-br-application/x-brotli]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_encoding[no_sendfile-bzip2-application/x-bzip2]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_encoding[no_sendfile-gzip-application/gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_encoding[sendfile-br-application/x-brotli]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_encoding[sendfile-bzip2-application/x-bzip2]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_encoding[sendfile-gzip-application/gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_type[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_content_type[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-no_sendfile-None-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-no_sendfile-None-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-no_sendfile-gzip-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-no_sendfile-gzip-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-sendfile-None-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-sendfile-None-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-sendfile-gzip-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[isal.isal_zlib-sendfile-gzip-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-no_sendfile-None-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-no_sendfile-None-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-no_sendfile-gzip-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-no_sendfile-gzip-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-sendfile-None-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-sendfile-None-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-sendfile-gzip-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib-sendfile-gzip-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-no_sendfile-None-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-no_sendfile-None-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-no_sendfile-gzip-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-no_sendfile-gzip-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-sendfile-None-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-sendfile-None-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-sendfile-gzip-gzip, deflate, br-br]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_file_with_encoding_and_enable_compression[zlib_ng.zlib_ng-sendfile-gzip-gzip, deflate-gzip]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_static_route_charset": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_zero_bytes_file_mocked_native_sendfile": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_zero_bytes_file_ok[no_sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_sendfile_functional.py::test_zero_bytes_file_ok[sendfile]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_urldispatcher.py::test_access_compressed_file_as_symlink": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_urldispatcher.py::test_access_to_the_file_with_spaces[-test file.txt-test text]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_urldispatcher.py::test_access_to_the_file_with_spaces[test dir name-test dir file .txt-test text file folder]": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_urldispatcher.py::test_follow_symlink": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_urldispatcher.py::test_follow_symlink_directory_traversal_after_normalization": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_urldispatcher.py::test_static_file_with_mock_permission_error": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ],
+  "tests/test_web_urldispatcher.py::test_static_head": [
+   "runs aiohttp/web_response.py::StreamResponse.last_modified#setter"
+  ]
+ },
+ "changed_files": [
+  {
+   "path": "aiohttp/web_response.py",
+   "kind": "code",
+   "status": "M",
+   "functions": [
+    "StreamResponse.last_modified#setter"
+   ],
+   "outside_functions": false,
+   "new_functions": []
+  }
+ ],
+ "total_tests_in_map": 5067
+}

@@ -12,6 +12,10 @@ WHAT this file does
         history.json      the last 50 full runs on the main code (only non-passing tests stored)
         packages.txt      the installed packages of this run, copied as given
 
+    receipts publish --run-dir receipts-run --repo o/r --head-sha <sha> ... --run-url <url>
+        (step 9, in the publisher job) builds the comment, scans it for secrets,
+        finds the one pull request with exactly that commit, posts or updates.
+
     receipts investigate --run-dir receipts-out --record record
         (step 5, first half) for every failed chosen test: reruns alone (3 on the
         new code, 2 on the old code), the changed-line check, the history, and
@@ -54,6 +58,7 @@ from receipts.box import Layout, freeze_command, install_command, pytest_command
 from receipts.changes import find_changes
 from receipts.choose import choose_tests
 from receipts.investigate import box_runner, failures_from_report, investigate, tests_that_ran_lines
+from receipts.publish import RunFilesError, find_pull_request, load_run, post_or_update, render
 from receipts.record import add_to_history, build_test_map, read_junit
 from receipts.settings import load_settings
 
@@ -190,6 +195,50 @@ def _investigate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _publish(args: argparse.Namespace) -> int:
+    """Step 9. Fail-open: any problem means no comment and a reason in the run's summary, never a red mark."""
+
+    def note(message: str) -> int:
+        print(message)
+        summary = Path(args.summary) if args.summary else None
+        if summary:
+            with summary.open("a") as handle:
+                handle.write(f"Receipts posted nothing: {message}\n")
+        return 0
+
+    try:
+        run = load_run(args.run_dir)
+    except (RunFilesError, ValueError, OSError) as error:
+        return note(f"the run's files could not be read ({error})")
+    body = render(run, run_url=args.run_url, head_sha=args.head_sha)
+    if args.out:
+        args.out.write_text(body)
+    # The secret scan: nothing that looks like a key or password is ever posted. If the scanner is
+    # missing, nothing is posted either; only a local preview (--dry-run) may go on without it.
+    try:
+        scan = subprocess.run(
+            ["gitleaks", "stdin", "--no-banner", "--redact", "--exit-code", "1"],
+            input=body, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        scan_code, scan_error = scan.returncode, scan.stderr.strip()[:200]
+    except FileNotFoundError:
+        scan_code, scan_error = None, "gitleaks is not installed"
+    if scan_code == 1:
+        return note("the secret scan found something that looks like a secret in the comment")
+    if scan_code != 0 and not args.dry_run:
+        return note(f"the secret scan could not run ({scan_error})")
+    if args.dry_run:
+        print(body)
+        return 0
+    pull = find_pull_request(
+        args.repo, head_sha=args.head_sha, head_branch=args.head_branch, head_owner=args.head_owner
+    )
+    if pull is None:
+        return note("no single open pull request has exactly this commit at its head")
+    print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="receipts")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -227,6 +276,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     investigate_cmd.add_argument("--record", type=Path, required=True, help="folder with history.json")
     investigate_cmd.set_defaults(handler=_investigate)
+
+    publish = commands.add_parser("publish", help="step 9: build the comment and post it (the publisher job)")
+    publish.add_argument(
+        "--run-dir", type=Path, required=True, help="the run job's files (downloaded artifact)"
+    )
+    publish.add_argument("--repo", required=True, help="owner/name of the repository")
+    publish.add_argument("--head-sha", required=True, help="GitHub's own record of the run's commit")
+    publish.add_argument("--head-branch", default="", help="GitHub's own record of the run's branch")
+    publish.add_argument("--head-owner", default="", help="owner of the repository the branch is in")
+    publish.add_argument("--run-url", required=True, help="link to the run, shown in the footer")
+    publish.add_argument("--summary", default="", help="file for the run's summary (GITHUB_STEP_SUMMARY)")
+    publish.add_argument("--out", type=Path, help="also write the comment to this file")
+    publish.add_argument("--dry-run", action="store_true", help="print the comment instead of posting it")
+    publish.set_defaults(handler=_publish)
 
     # `receipts box install | pytest [args...] | freeze --out FILE`
     # The sealed box (receipts.box), configured by the project's .github/receipts.toml.

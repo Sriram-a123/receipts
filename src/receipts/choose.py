@@ -197,7 +197,9 @@ def choose_tests(
     for test, times in sorted(failed_before.items()):
         choice.add(test, f"failed on the main code in {times} of the last {len(history)} full runs")
     for test in test_map.get("unmapped_tests", []):
-        choice.add(test, "no entry in the test map yet")
+        choice.add(
+            test, "always run: runs none of the package's own code, so the map cannot tie it to a change"
+        )
     for test in always_run:
         choice.add(test, "on the project's always-run list")
     return choice

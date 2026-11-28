@@ -127,7 +127,9 @@ def test_always_run_group_with_reasons():
     assert choice.targets["tests/test_run_app.py::test_flaky"] == [
         "failed on the main code in 1 of the last 2 full runs"
     ]
-    assert choice.targets["tests/test_x.py::test_runs_no_aiohttp_code"] == ["no entry in the test map yet"]
+    assert choice.targets["tests/test_x.py::test_runs_no_aiohttp_code"] == [
+        "always run: runs none of the package's own code, so the map cannot tie it to a change"
+    ]
     assert choice.targets["tests/test_imports.py"] == ["on the project's always-run list"]
 
 
