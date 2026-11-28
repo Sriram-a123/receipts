@@ -63,6 +63,7 @@ from receipts.box import Layout, freeze_command, install_command, pytest_command
 from receipts.changes import find_changes
 from receipts.choose import choose_tests
 from receipts.investigate import box_runner, failures_from_report, investigate, tests_that_ran_lines
+from receipts.ledger import add_entry, after_merge_misses, widen_level
 from receipts.misses import find_misses
 from receipts.publish import RunFilesError, find_pull_request, load_run, post_or_update, render
 from receipts.record import add_to_history, build_test_map, read_junit
@@ -112,9 +113,11 @@ def _choose(args: argparse.Namespace) -> int:
     base = args.base or test_map["commit"]
     changes = find_changes(Path("."), base=base, head=args.head, package_prefix=settings.package_prefix)
     sources = {path.as_posix(): path.read_text() for path in Path(settings.package_prefix).rglob("*.py")}
-    choice = choose_tests(
-        changes, test_map, history, sources, always_run=settings.always_run, widen=args.widen
-    )
+    # Step 10.3: after a recorded miss the choice widens by itself, until a person records a review.
+    ledger_file = args.record / "misses.json"
+    ledger = json.loads(ledger_file.read_text()) if ledger_file.exists() else []
+    widen = max(args.widen, widen_level(ledger, settings.misses_reviewed_through))
+    choice = choose_tests(changes, test_map, history, sources, always_run=settings.always_run, widen=widen)
 
     args.out.mkdir(parents=True, exist_ok=True)
     document = {
@@ -130,6 +133,7 @@ def _choose(args: argparse.Namespace) -> int:
             for f in changes.files
         ],
         "total_tests_in_map": len(test_map["tests"]) + len(test_map.get("unmapped_tests", [])),
+        "widen_level": widen,
     }  # fmt: skip
     (args.out / "choice.json").write_text(json.dumps(document, indent=1) + "\n")
     (args.out / "pytest-args.txt").write_text("".join(f"{t}\n" for t in choice.pytest_targets()))
@@ -287,6 +291,57 @@ def _misses(args: argparse.Namespace) -> int:
     return 0
 
 
+def _find_merged_run(repo: str, commit: str, folder: Path) -> tuple[int | None, Path | None]:
+    """The pull request merged as this commit, and its last receipts-pr run's files (downloaded into folder)."""
+
+    def gh(*args: str) -> str:
+        done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+        return done.stdout if done.returncode == 0 else ""
+
+    pulls = json.loads(gh("api", f"repos/{repo}/commits/{commit}/pulls") or "[]")
+    merged = [p for p in pulls if p.get("merged_at")]
+    if not merged:
+        return None, None
+    pull = merged[0]
+    listing = gh(
+        "api", f"repos/{repo}/actions/runs?head_sha={pull['head']['sha']}&event=pull_request&per_page=50"
+    )
+    runs = json.loads(listing or "{}").get("workflow_runs", [])
+    runs = [r for r in runs if r.get("name") == "receipts-pr" and r.get("status") == "completed"]
+    if not runs:
+        return pull["number"], None
+    folder.mkdir(parents=True, exist_ok=True)
+    gh("run", "download", str(runs[0]["id"]), "--repo", repo, "-n", "receipts-run", "-D", str(folder))
+    return pull["number"], folder if (folder / "choice.json").exists() else None
+
+
+def _ledger(args: argparse.Namespace) -> int:
+    """Step 10 after a merge: add this merge to the record of misses (misses.json in the record)."""
+    previous_ledger = args.previous / "misses.json"
+    ledger = json.loads(previous_ledger.read_text()) if previous_ledger.exists() else []
+    previous_history = args.previous / "history.json"
+    history = json.loads(previous_history.read_text()) if previous_history.exists() else []
+    pull, run_dir = _find_merged_run(args.repo, args.commit, Path(args.download_dir))
+    entry: dict = {"commit": args.commit, "pull_request": pull, "trial_misses": [], "after_merge_misses": []}
+    if run_dir is None:
+        entry["note"] = "no merged pull request with a Receipts run was found for this commit"
+    else:
+        choice = json.loads((run_dir / "choice.json").read_text())
+        trial = run_dir / "misses.json"
+        if trial.exists():
+            found = json.loads(trial.read_text()).get("misses", [])
+            entry["trial_misses"] = [m["test"] for m in found if m.get("miss")]
+        entry["after_merge_misses"] = after_merge_misses(read_junit(args.junit), choice, history)
+    ledger = add_entry(ledger, entry)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "misses.json").write_text(json.dumps(ledger, indent=1) + "\n")
+    print(
+        f"merge of pull request {pull}: trial misses {len(entry['trial_misses'])},"
+        f" after-merge misses {len(entry['after_merge_misses'])}; record holds {len(ledger)} merges"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="receipts")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -347,6 +402,19 @@ def main(argv: list[str] | None = None) -> int:
         "--run-dir", type=Path, required=True, help="folder with choice.json and full.xml"
     )
     misses_cmd.set_defaults(handler=_misses)
+
+    ledger_cmd = commands.add_parser(
+        "ledger", help="step 10 after a merge: add this merge to the record of misses"
+    )
+    ledger_cmd.add_argument("--previous", type=Path, required=True, help="the previous record folder")
+    ledger_cmd.add_argument("--out", type=Path, required=True, help="the new record folder")
+    ledger_cmd.add_argument("--junit", type=Path, required=True, help="the after-merge full run's report")
+    ledger_cmd.add_argument("--commit", required=True)
+    ledger_cmd.add_argument("--repo", required=True)
+    ledger_cmd.add_argument(
+        "--download-dir", default="merged-pr-run", help="where the merged PR's run is saved"
+    )
+    ledger_cmd.set_defaults(handler=_ledger)
 
     # `receipts box install | pytest [args...] | freeze --out FILE`
     # The sealed box (receipts.box), configured by the project's .github/receipts.toml.

@@ -65,9 +65,11 @@ class Settings:
     box: BoxSettings
     # Tests the project wants run on every pull request, whatever changed (page 02, step 3.2).
     always_run: list[str] = field(default_factory=list)
+    # The commit up to which a person has looked at the recorded misses (step 10.3); misses after it widen step 3.
+    misses_reviewed_through: str | None = None
 
 
-_TOP_KEYS = {"package_prefix", "box", "always_run"}
+_TOP_KEYS = {"package_prefix", "box", "always_run", "misses_reviewed_through"}
 _BOX_KEYS = {"image", "install", "pytest_args", "env"}
 
 
@@ -100,7 +102,12 @@ def parse_settings(text: str) -> Settings:
     if not (isinstance(always_run, list) and all(isinstance(t, str) for t in always_run)):
         raise SettingsError("always_run must be a list of pytest test names or paths")
 
+    reviewed = data.get("misses_reviewed_through")
+    if reviewed is not None and not isinstance(reviewed, str):
+        raise SettingsError("misses_reviewed_through must be a commit id, as a string")
+
     return Settings(
+        misses_reviewed_through=reviewed,
         always_run=list(always_run),
         package_prefix=prefix,
         box=BoxSettings(image=image, install=list(install), pytest_args=list(pytest_args), env=dict(env)),
