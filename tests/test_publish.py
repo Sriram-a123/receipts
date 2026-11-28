@@ -185,7 +185,8 @@ def test_grade_and_gaps_of_step_6(tmp_path):
     run_dir = _run_dir(tmp_path, FIXTURES / "sample_last_modified" / "junit.xml", [])
     measure = {"grade": "all the tests together catch 2 of 3 planted bugs", "sampled": False, "gaps": [
         {"kind": "planted bug not caught", "path": "aiohttp/web_response.py", "line": 269,
-         "before": "if value.utcoffset() is None:", "after": "if value.utcoffset() is not None:"},
+         "before": "if value.utcoffset() is None:", "after": "if value.utcoffset() is not None:",
+         "outcome": "not caught"},
         {"kind": "no test runs this line", "path": "aiohttp/web_response.py", "line": 300, "code": "x"},
     ]}  # fmt: skip
     (run_dir / "measure.json").write_text(json.dumps(measure))
@@ -198,3 +199,27 @@ def test_grade_and_gaps_of_step_6(tmp_path):
         in body
     )
     assert "- No test runs these changed lines of `aiohttp/web_response.py`: 300." in body
+
+
+def test_written_tests_table_questions_and_patch(tmp_path):
+    run_dir = _run_dir(tmp_path, FIXTURES / "sample_last_modified" / "junit.xml", [])
+    (run_dir / "measure.json").write_text(json.dumps({"grade": "all the tests together catch 2 of 7 planted bugs",
+                                                       "gaps": []}))  # fmt: skip
+    think = {"status": "ran", "real_calls": True, "cost_usd": 1.2, "note": {"status": "not needed", "reason": "x"},
+             "writing": {"status": "ran", "written": 5, "planted": {"before": 2, "after": 7, "total": 7},
+                         "kept": [{"test": "test_naive_warns", "pins_down": "A naive date warns.", "receipt": "change"}],
+                         "dropped": [{"test": "t1", "reason": "it did not load"}, {"test": "t2", "reason": "it did not load"}],
+                         "table": [{"test": "test_naive_warns", "before": "silent", "after": "DeprecationWarning | x",
+                                    "said": True, "sentence": "Fixes the naive case"}],
+                         "questions": ["Before this change: passes. Now: fails. Intended?"],
+                         "patch": "--- a/tests/test_x.py\n+++ b/tests/test_x.py\n+def test_naive_warns():\n"}}  # fmt: skip
+    body = render(load_run(run_dir, _with_think(tmp_path, think)), run_url=URL, head_sha="a" * 40)
+    assert "**Written tests:** 5 written, 1 kept, 2 dropped." in body
+    assert "- With the kept tests, the tests catch 7 of 7 planted bugs (before: 2)." in body
+    assert (
+        "- Kept `test_naive_warns`: A naive date warns. (fails on the old code, passes on the new)." in body
+    )
+    assert "- Dropped 2: it did not load." in body
+    assert "| `test_naive_warns` | silent | DeprecationWarning \\| x | yes:" in body
+    assert "- **Question:** Before this change: passes. Now: fails. Intended?" in body
+    assert "```diff\n--- a/tests/test_x.py" in body

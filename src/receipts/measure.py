@@ -288,11 +288,13 @@ def gaps_and_grade(
             if not lines_to_tests.get(path, {}).get(line) and line <= len(text) and text[line - 1].strip():
                 gaps.append({"kind": "no test runs this line", "path": path, "line": line,
                              "code": text[line - 1].strip()[:200]})  # fmt: skip
+    # A planted bug on a line no test runs is not caught either: step 7 may write a test that catches it.
     for bug in planted:
-        if bug["outcome"] == NOT_CAUGHT:
+        if bug["outcome"] in (NOT_CAUGHT, NOT_RUN_NO_TEST):
             gaps.append({"kind": "planted bug not caught", "path": bug["path"], "line": bug["line"],
                          "operator": bug["operator"], "occurrence": bug["occurrence"],
-                         "before": bug["before"].strip(), "after": bug["after"].strip()})  # fmt: skip
+                         "before": bug["before"].strip(), "after": bug["after"].strip(),
+                         "outcome": bug["outcome"]})  # fmt: skip
 
     counted = [b for b in planted if b["outcome"] in (CAUGHT, NOT_CAUGHT, TIMED_OUT, NOT_RUN_NO_TEST)]
     caught = [b for b in counted if b["outcome"] in (CAUGHT, TIMED_OUT)]

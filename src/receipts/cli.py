@@ -516,6 +516,39 @@ def _not_built(name: str):
     return part
 
 
+def _test_writing(args, settings_file: Path, old_dir: Path, choice: dict, small, budget):
+    """Step 7's parts, with the agent and the box runs; the box is set up only if tests are written."""
+    from receipts.ai.agent import ClaudeAgent
+    from receipts.ai.workspace import Runner
+    from receipts.ai.write_tests import BoxCandidateRunner, TestWriting
+
+    new_dir = Path.cwd()
+    chosen = ["tests"] if choice.get("everything") else sorted(choice.get("targets", {}))
+    runner = BoxCandidateRunner(
+        box_cli=["receipts", "box", "--settings", str(settings_file)],
+        new_dir=new_dir,
+        old_dir=old_dir,
+        chosen_targets=chosen,
+    )
+
+    def prepare() -> None:
+        if not (_install_box(new_dir, settings_file) and _install_box(old_dir, settings_file)):
+            raise ModelError("the sealed box could not be set up for the new and the old code")
+
+    return TestWriting(
+        new_dir=new_dir,
+        record_dir=args.record if args.record and args.record.exists() else None,
+        small_model=small,
+        agent=ClaudeAgent(model=WRITER_MODEL, budget=budget, allow_real_calls=args.real_calls),
+        runner=Runner(
+            on_new=runner.on_new, on_old=runner.on_old, lines_run=runner.lines_run, catches=runner.catches
+        ),
+        stable=runner.stable,
+        together=runner.together,
+        prepare=prepare,
+    )
+
+
 def _think(args: argparse.Namespace) -> int:
     """The AI job. Writes think.json in every case, so the publisher can say what happened."""
     from receipts.ai.job import JobInputs, JobParts, linked_issue, read_json, run_ai_job
@@ -559,12 +592,13 @@ def _think(args: argparse.Namespace) -> int:
         issue_text=issue_text,
         issue_number=issue_number,
     )
+    writing = _test_writing(args, settings_file, old_dir, choice, small, budget)
     parts = JobParts(
         small_model=small,
         budget=budget,
         explain=_not_built("explaining failures (step 5.4)"),
-        write_round=_not_built("writing tests (step 7)"),
-        check_round=_not_built("checking written tests (step 7)"),
+        write_round=writing.write_round,
+        check_round=writing.check_round,
     )
     result = run_ai_job(inputs, parts, real_calls=args.real_calls)
     result["status"] = "ran"

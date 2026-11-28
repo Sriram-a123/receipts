@@ -316,7 +316,9 @@ def _tests_part(run: RunResults) -> list[str]:
     if measure:
         lines.append(f"**Grade:** {safe(str(measure.get('grade', '')), 400)}.")
         gaps = measure.get("gaps", [])
-        not_caught = [g for g in gaps if g.get("kind") == "planted bug not caught"]
+        not_caught = [
+            g for g in gaps if g.get("kind") == "planted bug not caught" and g.get("outcome") == "not caught"
+        ]
         for gap in not_caught[:MAX_GAPS_SHOWN]:
             lines.append(
                 f"- Not caught: line {int(gap.get('line', 0))} of `{safe(str(gap.get('path', '')), 120)}`"
@@ -334,7 +336,57 @@ def _tests_part(run: RunResults) -> list[str]:
             lines.append(f"- No test runs these changed lines of `{safe(path, 120)}`: {shown}.")
         if measure.get("sampled"):
             lines.append("- The planted bugs were sampled: a limit on their number or time was reached.")
+    writing = (run.think or {}).get("writing") or {}
+    if run.think is not None:
+        lines += ["", *_writing_lines(writing)]
     return lines
+
+
+def _writing_lines(writing: dict[str, Any]) -> list[str]:
+    """Step 7: what was written and kept, the "before and after" table, questions, and the patch."""
+    status = writing.get("status")
+    if status != "ran":
+        reason = writing.get("reason") or "the AI step did not run"
+        return [f"**Written tests:** none. {safe(str(reason), 300).rstrip('.')}."]
+    kept = writing.get("kept", [])
+    dropped = writing.get("dropped", [])
+    lines = [
+        f"**Written tests:** {int(writing.get('written', 0))} written, {len(kept)} kept, {len(dropped)} dropped."
+    ]
+    planted = writing.get("planted") or {}
+    if planted.get("total"):
+        lines.append(
+            f"- With the kept tests, the tests catch {int(planted.get('after', 0))} of {int(planted['total'])}"
+            f" planted bugs (before: {int(planted.get('before', 0))})."
+        )
+    for test in kept[:8]:
+        receipt = {"change": "fails on the old code, passes on the new", "guard": "catches a planted bug no other"
+                   " test catches"}.get(str(test.get("receipt")), "")  # fmt: skip
+        lines.append(f"- Kept `{safe(str(test.get('test', '')), 120)}`: {safe(str(test.get('pins_down', '')), 240)}"
+                     f" ({receipt}).")  # fmt: skip
+    reasons: dict[str, int] = {}
+    for item in dropped:
+        reason = safe(str(item.get("reason", "")), 160)
+        reasons[reason] = reasons.get(reason, 0) + 1
+    for reason, count in sorted(reasons.items(), key=lambda kv: -kv[1])[:5]:
+        lines.append(f"- Dropped {count}: {reason}.")
+    rows = writing.get("table", [])
+    if rows:
+        lines += ["", "| Proven by | Before | After | Said in the pull request |", "|---|---|---|---|"]
+        for row in rows[:10]:
+            said = f'yes: "{safe(str(row.get("sentence", "")), 160)}"' if row.get("said") else "**no**"
+            lines.append(f"| `{safe(str(row.get('test', '')), 80)}` | {_cell(row.get('before'))} |"
+                         f" {_cell(row.get('after'))} | {said} |")  # fmt: skip
+    for question in writing.get("questions", [])[:3]:
+        lines.append(f"- **Question:** {safe(str(question), 400)}")
+    if writing.get("patch"):
+        lines += ["", "<details><summary>The kept tests, as a patch to apply or ignore</summary>", "",
+                  fenced(str(writing["patch"]), "diff", limit=12000), "", "</details>"]  # fmt: skip
+    return lines
+
+
+def _cell(value: Any) -> str:
+    return safe(str(value or ""), 160).replace("|", "\\|")
 
 
 def _note_part(think: dict[str, Any]) -> list[str]:

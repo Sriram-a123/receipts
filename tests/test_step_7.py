@@ -1,0 +1,270 @@
+"""Tests for step 7 (written tests), with a stand-in agent, stand-in box runs and stand-in model answers.
+
+WHAT is tested, and WHY
+    - The five tools: reading stays inside the project; a test can only be added
+      to a COPY of an existing test file, must be one test function, and cannot
+      replace an existing test; check() reports results and closes gaps.
+    - The MCP wrapping: exactly the five tools are handed to the model, and a
+      refused action comes back to the model as an error result, not a crash.
+    - The agent refuses to run while real calls are switched off.
+    - The four gates of 7.3: Stable, Clean, Has a receipt, Not a duplicate; a
+      test of a brand-new function needs a guard receipt.
+    - 7.4: a proven change the pull request does not mention becomes a
+      question; a quoted sentence counts only if it is really in the text.
+    - 7.5: a test that fails on both versions becomes a question only after a
+      second round fails the same way and a separate check confirms it, and at
+      most once.
+    - 7.6: the kept tests come back as a patch of the ORIGINAL test file.
+    - 7.1: a claim whose quoted sentence is not in the pull request is dropped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from receipts.ai.model import Budget, ModelError, StandInModel
+from receipts.ai.workspace import Runner, Workspace, numbered_gaps
+from receipts.gates import Candidate, clean_problems, decide, patch_for
+
+pytest.importorskip("claude_agent_sdk")
+
+from receipts.ai.agent import ClaudeAgent, StandInAgent, mcp_tools
+from receipts.ai.write_tests import TestWriting, list_claims
+
+CORE = "def parse(text):\n    if text is None:\n        return ''\n    return text.strip()\n"
+EXISTING = "from pkg.core import parse\n\n\ndef test_parse_strips():\n    assert parse(' a ') == 'a'\n"
+GAPS = [
+    {"kind": "planted bug not caught", "path": "pkg/core.py", "line": 2, "operator": "op", "occurrence": 0,
+     "before": "if text is None:", "after": "if text is not None:", "outcome": "not caught"},
+]  # fmt: skip
+
+
+def _project(root: Path) -> Path:
+    (root / "pkg").mkdir()
+    (root / "pkg" / "core.py").write_text(CORE)
+    (root / "tests").mkdir()
+    (root / "tests" / "test_core.py").write_text(EXISTING)
+    (root / ".venv").mkdir()
+    (root / ".venv" / "secret.py").write_text("TOKEN = 1\n")
+    return root
+
+
+def _runner(outcomes: dict[str, tuple[str | None, str | None]], catches: set[str] = frozenset()) -> Runner:
+    """Stand-in box runs: outcomes[name] = (text on the new code, text on the old code); None = passed."""
+    return Runner(
+        on_new=lambda cs: {c.name: outcomes[c.name][0] for c in cs},
+        on_old=lambda cs: {c.name: outcomes[c.name][1] for c in cs},
+        lines_run=lambda cs: {c.name: {("pkg/core.py", 2)} for c in cs},
+        catches=lambda cs, gap: {c.name for c in cs if c.name in catches},
+    )
+
+
+NONE_TEST = "def test_parse_none():\n    assert parse(None) == ''\n"
+
+
+def test_tools_stay_inside_the_project_and_never_touch_existing_tests(tmp_path):
+    ws = Workspace(root=_project(tmp_path), gaps=numbered_gaps(GAPS, []), runner=_runner({}))
+    assert "def parse" in ws.read_file("pkg/core.py")
+    with pytest.raises(ValueError):
+        ws.read_file("../outside.txt")
+    with pytest.raises(ValueError):
+        ws.read_file(".venv/secret.py")
+    assert "tests/test_core.py:1" in ws.search_code("import parse")
+    assert ws.search_code("TOKEN") == "no match"  # hidden folders are not searched
+    assert ws.add_test("pkg/core.py", NONE_TEST, "It pins down None.").startswith("refused")
+    assert "already exists" in ws.add_test(
+        "tests/test_core.py", "def test_parse_strips():\n    assert 1\n", "x"
+    )
+    assert "exactly one test function" in ws.add_test("tests/test_core.py", "x = 1\n", "x")
+    assert ws.add_test("tests/test_core.py", NONE_TEST, "It pins down None.", "g1").startswith("added")
+    assert (tmp_path / "tests" / "test_core.py").read_text() == EXISTING  # the original is untouched
+    copy = (tmp_path / "tests" / "test_core_receipts.py").read_text()
+    assert copy.startswith(EXISTING.rstrip()) and "def test_parse_none" in copy
+
+
+def test_check_reports_results_and_closes_the_gap(tmp_path):
+    ws = Workspace(root=_project(tmp_path), gaps=numbered_gaps(GAPS, []),
+                   runner=_runner({"test_parse_none": (None, None)}, catches={"test_parse_none"}))  # fmt: skip
+    ws.add_test("tests/test_core.py", NONE_TEST, "It pins down None.", "g1")
+    report = ws.check()
+    assert "test_parse_none: on the new code it passes; on the old code it passes; closes g1" in report
+    assert ws.list_gaps() == "every gap is closed"
+
+
+def test_the_five_mcp_tools_and_refusals_as_error_results(tmp_path):
+    ws = Workspace(root=_project(tmp_path), gaps=numbered_gaps(GAPS, []), runner=_runner({}))
+    tools = mcp_tools(ws)
+    assert [t.name for t in tools] == ["read_file", "search_code", "list_gaps", "add_test", "check"]
+    refused = asyncio.run(tools[0].handler({"path": "../x"}))
+    assert refused.get("is_error") is True and "refused" in refused["content"][0]["text"]
+    listed = asyncio.run(tools[2].handler({}))
+    assert "g1: planted bug not caught" in listed["content"][0]["text"]
+
+
+def test_the_agent_refuses_while_real_calls_are_off(tmp_path):
+    agent = ClaudeAgent(model="claude-opus-5-5", budget=Budget(limit_usd=2.0))
+    with pytest.raises(ModelError, match="switched off"):
+        agent.write("x", {}, Workspace(root=tmp_path, gaps=[], runner=_runner({})))
+
+
+def _candidate(name: str, code: str, pins: str = "It pins down one thing.", round_: int = 1) -> Candidate:
+    return Candidate(name=name, source_file="tests/test_core.py", code=code, pins_down=pins, round=round_)
+
+
+def test_the_four_gates():
+    good = _candidate("test_a", "def test_a():\n    assert parse(None) == ''\n")
+    flaky = _candidate("test_b", "def test_b():\n    assert parse(None) == ''\n")
+    sleepy = _candidate(
+        "test_c", "def test_c():\n    import time\n    time.sleep(1)\n    assert parse('x')\n"
+    )
+    same = _candidate("test_d", "def test_d():\n    assert parse(None) == ''\n")
+    nothing = _candidate("test_e", "def test_e():\n    parse('x')\n")
+    runs = {
+        "test_a": {
+            "new": None,
+            "old": "AssertionError: assert None == ''",
+            "stable": [True] * 5,
+            "together": True,
+        },
+        "test_b": {"new": None, "old": "AssertionError", "stable": [True] * 4 + [False], "together": True},
+        "test_c": {"new": None, "old": "AssertionError", "stable": [True] * 5, "together": True},
+        "test_d": {"new": None, "old": "AssertionError: x", "stable": [True] * 5, "together": True},
+        "test_e": {"new": None, "old": None, "stable": [True] * 5, "together": True},
+    }
+    decided = decide(
+        [good, flaky, sleepy, same, nothing], runs, changed_functions={"parse"}, new_functions=set()
+    )
+    assert decided["test_a"]["kept"] and decided["test_a"]["receipt"] == "change"
+    assert decided["test_b"]["dropped"] == "it passed only 4 runs out of 5"
+    assert "it waits (time.sleep)" in decided["test_c"]["dropped"]
+    assert decided["test_d"]["dropped"] == "another kept test has the same receipts"
+    assert "checks nothing" in decided["test_e"]["dropped"]
+
+
+def test_a_test_of_a_brand_new_function_needs_a_guard_receipt():
+    new = _candidate("test_n", "def test_n():\n    assert parse_all([]) == []\n")
+    runs = {"test_n": {"new": None, "old": "AssertionError", "stable": [True] * 5, "together": True}}
+    decided = decide([new], runs, changed_functions={"parse_all"}, new_functions={"parse_all"})
+    assert not decided["test_n"]["kept"]
+    runs["test_n"]["caught"] = ["g1"]
+    assert (
+        decide([new], runs, changed_functions={"parse_all"}, new_functions={"parse_all"})["test_n"]["receipt"]
+        == "guard"
+    )
+
+
+def test_clean_gate_catches_private_parts_and_fakes_of_the_changed_code():
+    private = _candidate("test_p", "def test_p(resp):\n    assert resp._headers\n")
+    fake = _candidate(
+        "test_f", "def test_f(monkeypatch):\n    monkeypatch.setattr(core, 'parse', len)\n    assert 1\n"
+    )
+    assert any("private" in p for p in clean_problems(private, {"parse"}))
+    assert any("fake" in p for p in clean_problems(fake, {"parse"}))
+
+
+def test_patch_adds_kept_tests_to_the_original_file():
+    patch = patch_for([_candidate("test_a", "def test_a():\n    assert parse(None) == ''\n")],
+                      lambda path: EXISTING)  # fmt: skip
+    assert patch.startswith("--- a/tests/test_core.py\n+++ b/tests/test_core.py\n")
+    assert "+def test_a():" in patch
+
+
+def test_claims_must_quote_the_pull_request():
+    model = StandInModel([{"claims": [
+        {"claim": "parse(None) returns ''", "sentence": "parse now accepts None"},
+        {"claim": "parse is faster", "sentence": "it is twice as fast"},
+    ]}])  # fmt: skip
+    claims = list_claims(model, {"title": "Accept None", "body": "parse now accepts None."}, "", "")
+    assert [c["claim"] for c in claims] == ["parse(None) returns ''"]
+
+
+def _writing(tmp_path, agent, runner, small_answers) -> tuple[TestWriting, dict]:
+    evidence = {
+        "pull": {
+            "title": "Accept None in parse",
+            "body": "parse now accepts None and returns ''.",
+            "number": 3,
+        },
+        "issue": "",
+        "choice": {
+            "changed_files": [
+                {
+                    "path": "pkg/core.py",
+                    "kind": "code",
+                    "functions": ["parse"],
+                    "added_lines": [2, 3],
+                    "new_functions": [],
+                }
+            ]
+        },
+        "measure": {"gaps": GAPS, "planted": [{"outcome": "caught"}, {"outcome": "not caught"}]},
+    }
+    writing = TestWriting(new_dir=_project(tmp_path), record_dir=None, small_model=StandInModel(small_answers),
+                          agent=agent, runner=runner, stable=lambda c: [True] * 5,
+                          together=lambda cs: {c.name: True for c in cs})  # fmt: skip
+    return writing, {"evidence": evidence}
+
+
+def test_a_full_round_keeps_a_proven_test_and_asks_about_an_unmentioned_change(tmp_path):
+    other = "def test_parse_spaces():\n    assert parse('  ') == ' '\n"
+    agent = StandInAgent([[
+        ("add_test", {"file": "tests/test_core.py", "code": NONE_TEST, "pins_down": "None gives ''.", "target": "c1"}),
+        ("add_test", {"file": "tests/test_core.py", "code": other, "pins_down": "Blank text is kept.", "target": "g1"}),
+        ("check", {}),
+    ]])  # fmt: skip
+    runner = _runner({"test_parse_none": (None, "AssertionError: assert None == ''"),
+                      "test_parse_spaces": ("AssertionError: assert '' == ' '", None)})  # fmt: skip
+    small = [
+        {"claims": [{"claim": "parse(None) returns ''", "sentence": "parse now accepts None and returns ''."}]},
+        {"rows": [{"row": 1, "said": True, "sentence": "parse now accepts None and returns ''."},
+                  {"row": 2, "said": False, "sentence": ""}]},
+    ]  # fmt: skip
+    writing, state = _writing(tmp_path, agent, runner, small)
+    writing.write_round(state)
+    result = writing.check_round(state)["writing"]
+    assert [k["test"] for k in result["kept"]] == ["test_parse_none"]
+    assert result["kept"][0]["receipt"] == "change"
+    assert {row["test"]: row["said"] for row in result["table"]} == {"test_parse_none": True,
+                                                                     "test_parse_spaces": False}  # fmt: skip
+    assert result["questions"] == [
+        "Before this change: passes. Now: AssertionError: assert '' == ' ' (shown by test_parse_spaces). Intended?"
+    ]
+    assert "+def test_parse_none():" in result["patch"]
+    assert "existing_tests" in agent.prompts[0] and "<material>" in agent.prompts[0]
+
+
+def test_a_test_failing_on_both_versions_becomes_one_question_only_after_the_screens(tmp_path):
+    wrong = "def test_parse_none():\n    assert parse(None) == 'nothing'\n"
+    add = (
+        "add_test",
+        {"file": "tests/test_core.py", "code": wrong, "pins_down": "None gives ''.", "target": "c1"},
+    )
+    agent = StandInAgent([[add, ("check", {})], [add, ("check", {})]])
+    runner = _runner(
+        {"test_parse_none": ("AssertionError: assert '' == 'nothing'", "AssertionError: assert None")}
+    )
+    small = [
+        {
+            "claims": [
+                {"claim": "parse(None) returns ''", "sentence": "parse now accepts None and returns ''."}
+            ]
+        },
+        {"supported": True, "reason": "the test checks exactly that"},
+    ]
+    writing, state = _writing(tmp_path, agent, runner, small)
+    writing.write_round(state)
+    first = writing.check_round(state)["writing"]
+    assert first["questions"] == []  # one failure is not enough: the writer gets another try first
+    state["writing"] = first
+    writing.write_round(state)
+    second = writing.check_round(state)["writing"]
+    assert second["questions"] == [
+        (
+            "The pull request says: parse(None) returns '' A test of this fails both before and after this change."
+            " Is it done?"
+        )
+    ]
+    assert second["kept"] == []
