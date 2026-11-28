@@ -46,6 +46,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from receipts.notes import NotesRules
+
 
 class SettingsError(ValueError):
     """The settings file is missing something or has a wrong value."""
@@ -67,9 +69,12 @@ class Settings:
     always_run: list[str] = field(default_factory=list)
     # The commit up to which a person has looked at the recorded misses (step 10.3); misses after it widen step 3.
     misses_reviewed_through: str | None = None
+    # The project's rules for release notes (page 02, step 8.1), or None if the project keeps none.
+    notes: NotesRules | None = None
 
 
-_TOP_KEYS = {"package_prefix", "box", "always_run", "misses_reviewed_through"}
+_TOP_KEYS = {"package_prefix", "box", "always_run", "misses_reviewed_through", "notes"}
+_NOTES_KEYS = {"folder", "filename", "types", "contributor_types", "tense", "audience", "numbers_in_text"}
 _BOX_KEYS = {"image", "install", "pytest_args", "env"}
 
 
@@ -106,7 +111,19 @@ def parse_settings(text: str) -> Settings:
     if reviewed is not None and not isinstance(reviewed, str):
         raise SettingsError("misses_reviewed_through must be a commit id, as a string")
 
+    notes = None
+    if "notes" in data:
+        section = data["notes"]
+        if not isinstance(section, dict):
+            raise SettingsError("[notes] must be a section")
+        _reject_unknown(section, _NOTES_KEYS, "[notes]")
+        types = section.get("types")
+        if not (isinstance(types, list) and types and all(isinstance(t, str) for t in types)):
+            raise SettingsError("notes.types must list the project's note types")
+        notes = NotesRules(**section)
+
     return Settings(
+        notes=notes,
         misses_reviewed_through=reviewed,
         always_run=list(always_run),
         package_prefix=prefix,

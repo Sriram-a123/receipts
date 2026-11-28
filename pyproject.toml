@@ -12,6 +12,7 @@ requires-python = ">=3.11"
 dependencies = [
     "coverage>=7.17,<8",
     "griffe>=1.7",
+    "towncrier>=24.8",
 ]
 
 [project.scripts]

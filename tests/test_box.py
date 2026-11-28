@@ -104,3 +104,20 @@ def test_pytest_arguments_reach_pytest_as_given():
         ". .venv/bin/activate && pytest -m 'not dev_mode and not autobahn' "
         "--junitxml=junit.xml tests/test_web_response.py"
     )
+
+
+def test_notes_rules_in_settings():
+    text = (
+        AIOHTTP_SETTINGS
+        + """
+[notes]
+folder = "CHANGES/"
+filename = "{issue}.{type}.rst"
+types = ["bugfix", "feature", "deprecation", "breaking", "doc", "packaging", "contrib", "misc"]
+contributor_types = ["doc", "contrib", "misc"]
+"""
+    )
+    rules = parse_settings(text).notes
+    assert rules is not None and rules.folder == "CHANGES/" and "deprecation" in rules.types
+    with pytest.raises(SettingsError):
+        parse_settings(AIOHTTP_SETTINGS + "\n[notes]\ntypes = []\n")
