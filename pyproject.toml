@@ -9,7 +9,10 @@ description = "Checks a pull request and posts one comment in which every line i
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["coverage>=7.17,<8"]
+dependencies = [
+    "coverage>=7.17,<8",
+    "griffe>=1.7",
+]
 
 [project.scripts]
 receipts = "receipts.cli:main"
