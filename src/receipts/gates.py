@@ -188,7 +188,9 @@ def decide(
         decision: dict[str, Any] = {"new": new, "old": old, "receipt": None, "kept": False}
         problems = clean_problems(candidate, changed_functions)
         stable_runs = run.get("stable", [])
-        if new == "cannot load":
+        if new == "no result":
+            decision["dropped"] = "the box gave no result for it"
+        elif new == "cannot load":
             decision["dropped"] = "it did not load"
         elif new != "passes":
             decision["dropped"] = "it fails on the new code"

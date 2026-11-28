@@ -113,3 +113,12 @@ def test_without_the_old_code_the_verdict_is_undetermined_not_guessed():
         history=[],
     )
     assert result["verdict"] == UNDETERMINED
+
+
+def test_a_box_that_gives_no_report_is_the_environment_not_the_author():
+    from receipts.investigate import investigate
+
+    broken = lambda test: (False, "the box produced no report: docker failed")
+    results = investigate(failures=[{"test": "tests/test_a.py::test_x", "text": "AssertionError", "collection": False}],
+                          run_new=broken, run_old=broken, ran_changed_line=set(), history=[])  # fmt: skip
+    assert results[0]["verdict"] == "environment"

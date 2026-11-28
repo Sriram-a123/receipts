@@ -240,10 +240,14 @@ def test_exact_edit_order_packages_memory_and_explanation_in_the_comment(tmp_pat
              "cause": "The check for a missing time zone is inverted.", "suspect": "aiohttp/web_response.py:269"}]}  # fmt: skip
     body = render(load_run(run_dir, _with_think(tmp_path, think)), run_url=URL, head_sha="a" * 40,
                   seen={failure_signature(error): 3})  # fmt: skip
-    assert (
-        "the exact edit in commit `abcdef1`: `aiohttp/web_response.py` lines 269-269 (found in 4 runs)"
-        in body
-    )
+    assert "the exact edit in commit `abcdef1`: `aiohttp/web_response.py` line 269 (found in 4 runs)" in body
     assert "why (supported by a probe): The check for a missing time zone is inverted." in body
     assert "the same error was seen on 3 other pull request(s) this week" in body
     assert "package multidict moved from version 6.4.3 to 6.5.0" in body
+
+
+def test_a_removed_block_is_named_by_its_old_lines():
+    from receipts.publish import _place
+
+    removal = {"path": "aiohttp/web_response.py", "new_lines": [265, 264], "old_lines": [265, 268]}
+    assert _place(removal) == "`aiohttp/web_response.py` lines 265-268 of the old code, removed"

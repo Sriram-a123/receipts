@@ -64,6 +64,7 @@ NOT_CAUGHT = "not caught"
 TIMED_OUT = "timed out"  # counts as caught
 NOT_RUN_NO_TEST = "no test runs this line"
 NOT_RUN_LIMIT = "not run: time limit"
+BOX_ERROR = "not run: the box failed"  # never counted as caught or as not caught
 
 # Failure texts that mean a test never reached its own check (it could not load, or a name is missing).
 _CANNOT_LOAD = ("ImportError", "ModuleNotFoundError", "AttributeError", "NameError", "collection failure",
@@ -102,10 +103,21 @@ def own_test_ids(changed_files: list[dict[str, Any]], read_source: Callable[[str
     return sorted(set(ids))
 
 
+NO_REPORT = "the box produced no report"
+# Texts that mean there is no result at all: the box failed, or the old code could not be set up.
+_NO_RESULT = ("no result", NO_REPORT, "the old code could not be set up", "the call did not finish")
+
+
 def outcome_of(text: str | None) -> str:
-    """How a single test ended: "passes", "fails at its own check", or "cannot load"."""
+    """How a single test ended: "passes", "fails at its own check", "cannot load", or "no result".
+
+    "no result" (the box failed) is never read as a failure: a broken box must
+    not look like a test that caught something, or like a change receipt.
+    """
     if text is None:
         return "passes"
+    if text.startswith(_NO_RESULT):
+        return "no result"
     if any(marker in text for marker in _CANNOT_LOAD):
         return "cannot load"
     return "fails at its own check"
@@ -261,7 +273,10 @@ def run_planted_bugs(
             finally:
                 file.write_text(original)
                 clear_bytecode(file)
-            if run.get("timed_out"):
+            entry["seconds"] = run.get("seconds")
+            if run.get("box_error") is not None:
+                entry.update(outcome=BOX_ERROR, caught_by=[], box_error=str(run["box_error"])[-500:])
+            elif run.get("timed_out"):
                 entry.update(outcome=TIMED_OUT, caught_by=[])
             else:
                 failed = sorted(run.get("failed", []))
@@ -314,4 +329,7 @@ def gaps_and_grade(
     unrun = sum(1 for g in gaps if g["kind"] == "no test runs this line")
     if unrun:
         parts.append(f"{unrun} changed line(s) are run by no test")
+    broken = sum(1 for b in planted if b["outcome"] == BOX_ERROR)
+    if broken:
+        parts.append(f"{broken} planted bug(s) could not be run: the box failed")
     return gaps, "; ".join(parts)

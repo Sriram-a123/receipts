@@ -333,8 +333,18 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
 
         return outcome
 
+    from receipts.exact_edit import edits_between
+
+    every_edit = [e for path, (old, new) in files.items() for e in edits_between(path, old, new)]
+    if len(every_edit) == 1:  # one edit in the whole pull request: it is the exact edit, with no run needed
+        only = find_exact_edit(files, [], lambda texts: FAIL)
+        for result in results:
+            if result["verdict"].startswith("caused") and result["verdict"] != CAUSED_TEST_ORDER:
+                result["exact_edit"] = {**only, "only_edit": True}
     done_groups: dict[tuple[str, str], dict] = {}
     for result in results:
+        if result.get("exact_edit", {}).get("only_edit"):
+            continue
         if not result["verdict"].startswith("caused") or not paths:
             continue
         key = (result["verdict"], failure_signature(result.get("failure", "")))

@@ -52,7 +52,7 @@ from receipts.ai.workspace import Runner, Workspace, numbered_gaps
 from receipts.code_map import function_spans
 from receipts.gates import Candidate, behaviour_rows, both_fail, decide, patch_for
 from receipts.investigate import failures_from_report
-from receipts.measure import SECONDS_PER_BUG, clear_bytecode, outcome_of, planted_source
+from receipts.measure import NO_REPORT, SECONDS_PER_BUG, clear_bytecode, outcome_of, planted_source
 from receipts.record import context_to_node_id
 from receipts.verdicts import failure_signature
 
@@ -414,13 +414,13 @@ class BoxCandidateRunner:
         (workdir / self.scratch).mkdir(exist_ok=True)
         report = workdir / self.scratch / f"written-{self.counter}.xml"
         words = ["--no-cov"] if not coverage else []
-        subprocess.run(
+        done = subprocess.run(
             [*self.box_cli, "pytest", "--time-limit", str(SECONDS_PER_BUG), "--", *words, "-n", "0",
              "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
-        if not report.exists():
-            return {t: "the box produced no report" for t in tests}
+        if not report.exists():  # "no result", never a failure (receipts.measure.outcome_of)
+            return {t: f"{NO_REPORT}: {(done.stderr or done.stdout)[-300:]}" for t in tests}
         failed = {f["test"].split("[")[0]: f["text"] for f in failures_from_report(report)}
         return {t: failed.get(t) for t in tests}
 

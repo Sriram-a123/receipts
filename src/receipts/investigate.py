@@ -42,6 +42,7 @@ EXAMPLE
 from __future__ import annotations
 
 import subprocess
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -51,6 +52,7 @@ from xml.etree import ElementTree
 from coverage import CoverageData
 
 from receipts.box import TIMED_OUT_EXIT
+from receipts.measure import NO_REPORT
 from receipts.order import Replay, earlier_in_lane, order_check
 from receipts.record import context_to_node_id, node_id
 from receipts.verdicts import Evidence, environment_problem, failure_signature, give_verdict
@@ -149,6 +151,9 @@ def investigate(
             else:
                 new_runs = [run_new(test) for _ in range(NEW_RERUNS)]
                 evidence.new_reruns_passed = [passed for passed, _ in new_runs]
+                evidence.box_broke = all(
+                    not passed and text.startswith(NO_REPORT) for passed, text in new_runs
+                )
                 if order and replay_new is not None and all(evidence.new_reruns_passed):
                     check = order_check(test, earlier_in_lane(order, test), replay_new, replay_old)
                     evidence.order_dependent = bool(check.get("order_dependent"))
@@ -209,13 +214,13 @@ def box_runner(box_cli: list[str], workdir: Path, report_dir: Path) -> RunOne:
     def run(test: str) -> tuple[bool, str]:
         counter["n"] += 1
         report = report_dir / f"rerun-{counter['n']}.xml"
-        subprocess.run(
+        done = subprocess.run(
             [*box_cli, "pytest", "--", "--no-cov", "-n", "0", "-p", "no:cacheprovider",
              f"--junitxml={report}", test],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
         if not report.exists():
-            return False, "the box produced no report"
+            return False, f"{NO_REPORT}: {(done.stderr or done.stdout)[-400:]}"
         failed = failures_from_report(report)
         return (not failed), "\n".join(f["text"] for f in failed)
 
@@ -232,25 +237,21 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path, *, tim
     def run(tests: list[str]) -> dict:
         counter["n"] += 1
         report = report_dir / f"group-{counter['n']}.xml"
+        started = time.monotonic()
         done = subprocess.run(
             [*box_cli, "pytest", "--time-limit", str(time_limit), "--", "--no-cov", "-n", "0",
              "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
+        seconds = round(time.monotonic() - started, 1)
         if done.returncode == TIMED_OUT_EXIT:
-            return {"failed": [], "timed_out": True, "texts": {}}
-        if not report.exists():
-            return {
-                "failed": list(tests),
-                "timed_out": False,
-                "texts": {t: "the box produced no report" for t in tests},
-            }
+            return {"failed": [], "timed_out": True, "texts": {}, "seconds": seconds}
+        if not report.exists():  # the box failed: no test result at all, never "they all failed"
+            error = (done.stderr or done.stdout)[-500:]
+            return {"failed": [], "timed_out": False, "texts": {}, "box_error": error, "seconds": seconds}
         failed = failures_from_report(report)
-        return {
-            "failed": [f["test"] for f in failed],
-            "timed_out": False,
-            "texts": {f["test"]: f["text"] for f in failed},
-        }
+        return {"failed": [f["test"] for f in failed], "timed_out": False,
+                "texts": {f["test"]: f["text"] for f in failed}, "seconds": seconds}  # fmt: skip
 
     return run
 

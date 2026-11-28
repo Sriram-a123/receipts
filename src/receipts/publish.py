@@ -473,12 +473,12 @@ def _failure_extras(failure: dict[str, Any], think: dict[str, Any] | None, seen:
         )
     edit = failure.get("exact_edit") or {}
     if edit.get("edits"):
-        places = ", ".join(
-            f"`{safe(str(e.get('path', '')), 100)}` lines {int(e['new_lines'][0])}-{int(e['new_lines'][1])}"
-            for e in edit["edits"][:3] if isinstance(e.get("new_lines"), list) and len(e["new_lines"]) == 2
-        )  # fmt: skip
+        places = ", ".join(_place(e) for e in edit["edits"][:3])
         commit = f" in commit `{safe(str(edit['commit'])[:7], 10)}`" if edit.get("commit") else ""
-        extras.append(f"the exact edit{commit}: {places} (found in {int(edit.get('runs', 0))} runs)")
+        if edit.get("only_edit"):
+            extras.append(f"the exact edit: {places}, the only edit of this pull request")
+        else:
+            extras.append(f"the exact edit{commit}: {places} (found in {int(edit.get('runs', 0))} runs)")
     elif edit.get("status") == "the whole pull request":
         extras.append(
             "the exact edit: not narrowed down; more than 24 runs were needed, so it is the whole change"
@@ -500,6 +500,17 @@ def _failure_extras(failure: dict[str, Any], think: dict[str, Any] | None, seen:
         extras.append(f"why ({EXPLANATION_LABELS[explanation['status']]}): {safe(str(explanation.get('cause', '')), 400)}"
                       f"{suspect}")  # fmt: skip
     return extras
+
+
+def _place(edit: dict[str, Any]) -> str:
+    """Where an edit is: its new lines, or, for lines that were only removed, the old lines it removed."""
+    path = safe(str(edit.get("path", "")), 100)
+    new, old = edit.get("new_lines") or [0, 0], edit.get("old_lines") or [0, 0]
+    if int(new[1]) < int(new[0]):  # nothing on the new side: a removal
+        return f"`{path}` lines {int(old[0])}-{int(old[1])} of the old code, removed"
+    if int(new[0]) == int(new[1]):
+        return f"`{path}` line {int(new[0])}"
+    return f"`{path}` lines {int(new[0])}-{int(new[1])}"
 
 
 def _evidence_line(evidence: dict[str, Any]) -> str:

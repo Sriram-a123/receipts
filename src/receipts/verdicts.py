@@ -122,6 +122,10 @@ def give_verdict(evidence: Evidence) -> Verdict:
         return _verdict(CAUSED_TEST_ORDER, ai_explains=True)
     if e.order_not_checked:  # it passes alone, and the order that broke it could not be replayed
         return _verdict(UNDETERMINED)
+    if (
+        e.box_broke
+    ):  # no rerun produced any result: these are not failures of the test, and never the author's
+        return _verdict(ENVIRONMENT)
     fails_every_new = bool(e.new_reruns_passed) and not any(e.new_reruns_passed)
     passes_old = bool(e.old_runs_passed) and all(e.old_runs_passed)
     fails_old = bool(e.old_runs_passed) and not any(e.old_runs_passed)

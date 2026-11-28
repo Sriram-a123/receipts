@@ -139,3 +139,22 @@ def test_gaps_and_grade():
         "your 1 test(s): 1 fail before and pass after, and catch 1 of 2 planted bugs;"
         " all the tests together catch 1 of 2 planted bugs; 1 changed line(s) are run by no test"
     )
+
+
+def test_a_failed_box_is_never_counted_as_caught(tmp_path):
+    """If the box gives no report, no planted bug is "caught", and nothing counts as a test's failure."""
+    from receipts.measure import BOX_ERROR
+
+    (tmp_path / "aiohttp").mkdir()
+    shutil.copyfile(SAMPLE / PATH, tmp_path / PATH)
+    bugs, _, _ = plan_planted_bugs({PATH: SOURCE}, {PATH: [269]})
+    results = run_planted_bugs(bugs, tmp_path, {PATH: {269: {"t1"}}},
+                               lambda tests: {"failed": [], "timed_out": False, "box_error": "docker: no such image"})  # fmt: skip
+    assert results[0]["outcome"] == BOX_ERROR and results[0]["caught_by"] == []
+    _, grade = gaps_and_grade({PATH: [269]}, {PATH: {269: {"t1"}}}, results, [], {PATH: SOURCE})
+    assert (
+        grade
+        == "no small bug could be planted in the changed lines; 1 planted bug(s) could not be run: the box failed"
+    )
+    assert outcome_of("the box produced no report: docker failed") == "no result"
+    assert outcome_of("no result") == "no result"
