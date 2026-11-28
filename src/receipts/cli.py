@@ -38,7 +38,9 @@ import shutil
 import sys
 from pathlib import Path
 
+from receipts.box import Layout, freeze_command, install_command, pytest_command, run_box
 from receipts.record import add_to_history, build_test_map, read_junit
+from receipts.settings import load_settings
 
 
 def _record(args: argparse.Namespace) -> int:
@@ -80,8 +82,33 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("--out", type=Path, required=True, help="folder to write the record into")
     record.set_defaults(handler=_record)
 
+    # `receipts box install | pytest [args...] | freeze --out FILE`
+    # The sealed box (receipts.box), configured by the project's .github/receipts.toml.
+    box = commands.add_parser("box", help="run the project's install or tests inside the sealed box")
+    box.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"), help="the settings file")
+    box_actions = box.add_subparsers(dest="box_action", required=True)
+    box_actions.add_parser("install", help="install the test packages into .venv (network on, no secrets)")
+    run_tests = box_actions.add_parser("pytest", help="run pytest in the box (no network, no secrets)")
+    run_tests.add_argument("pytest_args", nargs=argparse.REMAINDER, help="extra arguments for pytest")
+    freeze = box_actions.add_parser("freeze", help="write the installed packages to a file")
+    freeze.add_argument("--out", type=Path, required=True)
+    box.set_defaults(handler=_box)
+
     args = parser.parse_args(argv)
     return args.handler(args)
+
+
+def _box(args: argparse.Namespace) -> int:
+    settings = load_settings(args.settings)
+    layout = Layout.from_runner()
+    if args.box_action == "install":
+        return run_box(install_command(settings.box, layout=layout)).returncode
+    if args.box_action == "pytest":
+        extra = [a for a in args.pytest_args if a != "--"]
+        return run_box(pytest_command(settings.box, extra, layout=layout)).returncode
+    completed = run_box(freeze_command(settings.box, layout=layout), capture=True)
+    args.out.write_text(completed.stdout)
+    return completed.returncode
 
 
 if __name__ == "__main__":

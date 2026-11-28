@@ -1,0 +1,106 @@
+"""Tests for the sealed box's commands and the project's settings file.
+
+WHAT is tested, and WHY
+    The box is what makes it safe to run anyone's pull request, so its rules
+    are checked one by one on the exact docker commands Receipts builds:
+    - the test run has "--network none"; the install run does not (it must
+      download packages);
+    - both run as the runner's normal user, never root (root broke 3 aiohttp
+      tests that expect "permission denied", and is less safe);
+    - both get a fresh in-memory home folder at the runner's home path, with
+      the checkout mounted at its own path inside it;
+    - nothing from the runner's environment enters the box: only HOME, the
+      packaging cache folder and the variables named in the settings file.
+    The settings file must reject an image that is not pinned by digest and
+    any setting it does not know.
+    The aiohttp settings used here are the ones the copy of aiohttp uses.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from receipts.box import Layout, freeze_command, install_command, pytest_command
+from receipts.settings import SettingsError, parse_settings
+
+AIOHTTP_SETTINGS = """
+package_prefix = "aiohttp/"
+
+[box]
+image = "ghcr.io/astral-sh/uv@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca"
+install = [
+  "uv pip install -r requirements/test.in -c requirements/test.txt",
+  "uv pip install -e .",
+]
+pytest_args = ["-m", "not dev_mode and not autobahn"]
+
+[box.env]
+AIOHTTP_NO_EXTENSIONS = "Y"
+"""
+
+LAYOUT = Layout(uid=1001, gid=118, home="/home/runner", workdir="/home/runner/work/copy/copy")
+
+
+def _env_values(command: list[str]) -> list[str]:
+    return [command[i + 1] for i, part in enumerate(command) if part == "-e"]
+
+
+def test_settings_for_aiohttp():
+    settings = parse_settings(AIOHTTP_SETTINGS)
+    assert settings.package_prefix == "aiohttp/"
+    assert settings.box.env == {"AIOHTTP_NO_EXTENSIONS": "Y"}
+    assert settings.box.pytest_args == ["-m", "not dev_mode and not autobahn"]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        AIOHTTP_SETTINGS.replace(
+            "@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca", ":latest"
+        ),
+        AIOHTTP_SETTINGS + "\nextra_setting = 1\n",
+        AIOHTTP_SETTINGS.replace('package_prefix = "aiohttp/"', 'package_prefix = "aiohttp"'),
+    ],
+    ids=["image-not-pinned", "unknown-setting", "prefix-without-slash"],
+)
+def test_settings_refuse_mistakes(broken):
+    with pytest.raises(SettingsError):
+        parse_settings(broken)
+
+
+def test_the_test_run_has_no_network_and_the_install_run_does():
+    box = parse_settings(AIOHTTP_SETTINGS).box
+    run = pytest_command(box, ["--junitxml=junit.xml"], layout=LAYOUT)
+    install = install_command(box, layout=LAYOUT)
+    freeze = freeze_command(box, layout=LAYOUT)
+    assert run[run.index("--network") + 1] == "none"
+    assert freeze[freeze.index("--network") + 1] == "none"
+    assert "--network" not in install
+
+
+def test_box_runs_as_the_runner_user_with_a_fresh_home_and_the_same_paths():
+    box = parse_settings(AIOHTTP_SETTINGS).box
+    for command in (install_command(box, layout=LAYOUT), pytest_command(box, [], layout=LAYOUT)):
+        assert command[command.index("--user") + 1] == "1001:118"
+        assert command[command.index("--tmpfs") + 1] == "/home/runner:uid=1001,gid=118,mode=0755"
+        assert command[command.index("-v") + 1] == f"{LAYOUT.workdir}:{LAYOUT.workdir}"
+        assert command[command.index("-w") + 1] == LAYOUT.workdir
+
+
+def test_only_named_variables_enter_the_box(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "must-never-enter-the-box")
+    box = parse_settings(AIOHTTP_SETTINGS).box
+    command = pytest_command(box, [], layout=LAYOUT)
+    names = sorted(value.split("=", 1)[0] for value in _env_values(command))
+    assert names == ["AIOHTTP_NO_EXTENSIONS", "HOME", "UV_CACHE_DIR"]
+    assert "must-never-enter-the-box" not in " ".join(command)
+
+
+def test_pytest_arguments_reach_pytest_as_given():
+    box = parse_settings(AIOHTTP_SETTINGS).box
+    command = pytest_command(box, ["--junitxml=junit.xml", "tests/test_web_response.py"], layout=LAYOUT)
+    script = command[-1]
+    assert script == (
+        ". .venv/bin/activate && pytest -m 'not dev_mode and not autobahn' "
+        "--junitxml=junit.xml tests/test_web_response.py"
+    )
