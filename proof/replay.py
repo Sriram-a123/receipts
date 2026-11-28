@@ -1,0 +1,284 @@
+"""Replay one of aiohttp's merged pull requests on the copy, so Receipts runs on it as in real use.
+
+WHAT this script does
+    For one pull request of proof/data/split.json, in one of three modes:
+      hidden    only the change to the code is applied: the author's tests and
+                release note are kept aside as the answer key
+      merged    everything is applied, to grade the author's own tests (step 6)
+                and check the author's note (step 8.6)
+      plain-ai  the code change plus the tests plain Claude wrote for it
+                (proof/plain_ai.py), so step 6 grades those tests the same way
+    it
+      1. builds, in a local clone of the copy, the main code as it was just
+         before the pull request (aiohttp's tree at the pull request's base,
+         without aiohttp's own GitHub automation, plus the copy's own files:
+         Receipts' settings and workflows, and the notice about the copy);
+      2. pushes that as the copy's main code, and waits for the recorder
+         (step 1) to record it;
+      3. pushes the pull request's version on a branch, opens a pull request in
+         the copy with the original title and text, cleaned of links and of
+         mentions of people, and waits for Receipts' jobs and comment;
+      4. saves everything: the run's files, the AI job's files, the comment, and
+         the answer key, into proof/results/<number>-<mode>/;
+      5. closes the replayed pull request without merging it.
+    Without --go it only prints what it would do.
+
+WHY it exists
+    The proof runs Receipts on real pull requests whose answers are known: what
+    the authors wrote as tests and notes, and what a full run found. Replaying
+    them on a separate copy means the original project is never touched and no
+    one there gets a notification.
+
+WHY this particular way
+    - Trees are built with git's own plumbing (a temporary index), so nothing in
+      the working folder changes and every file is exactly upstream's.
+    - Links and "@name" mentions are removed from the text, and "owner/repo#N"
+      references are reduced to plain words: GitHub then has nothing to notify.
+    - Each replay is one command with one pull request, so a failure stops that
+      replay only, and is reported, never swapped for another pull request.
+    - Pull requests are replayed in the order they were merged, so the history
+      the recorder keeps grows in the same order as it did for real.
+
+EXAMPLE
+    uv run python proof/replay.py --pull 13001 --mode hidden \\
+        --upstream ~/code/receipts-data/aiohttp-upstream --copy ~/code/aiohttp-receipts-demo \\
+        --repo Sriram-a123/aiohttp-receipts-demo            # prints the plan
+    ... --go                                                # does it
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+UPSTREAM = "aio-libs/aiohttp"
+DATA = Path(__file__).parent / "data"
+RESULTS = Path(__file__).parent / "results"
+COPY_FILES = [".github/receipts.toml", "COPY-NOTICE.md"]  # plus every .github/workflows/receipts-*.yml
+KEPT_ASIDE = ("tests/", "CHANGES/")  # the answer key in "hidden" mode
+_URL = re.compile(r"https?://\S+")
+_MENTION = re.compile(r"(?<![\w`])@([A-Za-z0-9][A-Za-z0-9-]*)")
+_CROSS_REF = re.compile(r"\b[\w.-]+/[\w.-]+#(\d+)\b")
+
+
+def clean_text(text: str) -> str:
+    """Text for the copy: no links, no mentions, no references to another repository."""
+    text = _URL.sub("(link removed)", text or "")
+    text = _CROSS_REF.sub(r"issue \1", text)
+    return _MENTION.sub(r"\1", text)
+
+
+def split_changes(
+    changed: list[tuple[str, str]], mode: str
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(applied, kept aside) from git's name-status pairs; .github/ is never applied (it is the copy's own)."""
+    applied, aside = [], []
+    for status, path in changed:
+        if path.startswith(".github/"):
+            continue
+        if mode != "merged" and path.startswith(KEPT_ASIDE):
+            aside.append((status, path))
+        else:
+            applied.append((status, path))
+    return applied, aside
+
+
+def _git(repo: Path, *args: str, env: dict[str, str] | None = None, check: bool = True) -> str:
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          env={**os.environ, **(env or {})}, check=False)  # fmt: skip
+    if check and done.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def _gh(*args: str) -> str:
+    done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args)}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def overlay_tree(
+    copy: Path, upstream_commit: str, changes: list[tuple[str, str]] | None, source: str | None
+) -> str:
+    """A tree: upstream's tree at upstream_commit, without .github/, plus the copy's own files from its main.
+
+    With `changes` and `source`, those files are then set to their version at
+    `source` (or removed, for a deleted file).
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        _git(copy, "read-tree", f"{upstream_commit}^{{tree}}", env=env)
+        _git(copy, "rm", "-r", "--cached", "--quiet", "--ignore-unmatch", ".github", env=env)
+        own = [p for p in _git(copy, "ls-tree", "-r", "--name-only", "main").splitlines()
+               if p in COPY_FILES or (p.startswith(".github/workflows/receipts-") and p.endswith(".yml"))]  # fmt: skip
+        for path in own:
+            blob = _git(copy, "rev-parse", f"main:{path}")
+            _git(copy, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        for status, path in changes or []:
+            if status.startswith("D"):
+                _git(copy, "update-index", "--force-remove", path, env=env)
+            else:
+                mode, _kind, blob = _git(copy, "ls-tree", source or "", path).split()[:3]
+                _git(copy, "update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}", env=env)
+        return _git(copy, "write-tree", env=env)
+
+
+def _wait_for(repo: str, workflow: str, sha: str, *, minutes: int = 90) -> dict:
+    """Wait until the named workflow has a completed run for this commit; return that run."""
+    deadline = time.monotonic() + minutes * 60
+    while time.monotonic() < deadline:
+        runs = json.loads(_gh("run", "list", "--repo", repo, "--workflow", workflow, "--commit", sha,
+                              "--json", "databaseId,status,conclusion,headSha", "--limit", "5"))  # fmt: skip
+        done = [r for r in runs if r["status"] == "completed"]
+        if done:
+            return done[0]
+        time.sleep(30)
+    raise RuntimeError(f"{workflow} did not finish for {sha} within {minutes} minutes")
+
+
+def plan(entry: dict, mode: str, copy: Path, upstream: Path) -> dict:
+    """What a replay will do, worked out without changing anything."""
+    base, merge = entry["base_sha_for_replay"], entry["merge_commit_sha"]
+    changed = [tuple(line.split("\t")[:2]) for line in _git(upstream, "diff", "--name-status", "--no-renames",
+                                                              base, merge).splitlines()]  # fmt: skip
+    applied, aside = split_changes(changed, mode)
+    return {"number": entry["number"], "mode": mode, "base": base, "merge": merge,
+            "applied": applied, "kept_aside": aside}  # fmt: skip
+
+
+def run_on_copy(
+    *,
+    copy: Path,
+    repo: str,
+    base: str,
+    head_tree: Any,
+    title: str,
+    text: str,
+    out: Path,
+    branch: str,
+    base_files: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Push the main code as of upstream `base`, open a pull request with tree `head_tree()`, and collect.
+
+    The run's files, the AI job's files and the comment are saved in `out`; the
+    replayed pull request is closed afterwards, without merging.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    _git(copy, "fetch", "--quiet", "origin", "main")
+    base_tree = overlay_tree(copy, base, None, None)
+    if base_files:  # a made case can change the main code itself (proof/verdict_cases.py)
+        base_tree = with_files(copy, base_tree, base_files)
+    main = _git(copy, "rev-parse", "origin/main")
+    base_commit = _git(copy, "commit-tree", base_tree, "-p", main, "-m",
+                       f"Replay: aiohttp's main code as of {base[:10]}")  # fmt: skip
+    _git(copy, "push", "--quiet", "origin", f"{base_commit}:refs/heads/main")
+    _wait_for(repo, "receipts-record.yml", base_commit)
+    head_commit = _git(copy, "commit-tree", head_tree(), "-p", base_commit, "-m", title)
+    _git(copy, "push", "--quiet", "--force", "origin", f"{head_commit}:refs/heads/{branch}")
+    url = _gh("pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title,
+              "--body", text).strip()  # fmt: skip
+    copy_number = url.rstrip("/").rsplit("/", 1)[-1]
+    run = _wait_for(repo, "receipts-pr.yml", head_commit)
+    for artifact in ("receipts-run", "receipts-think"):
+        subprocess.run(["gh", "run", "download", str(run["databaseId"]), "--repo", repo, "-n", artifact, "-D",
+                        str(out / artifact)], check=False, capture_output=True)  # fmt: skip
+    _wait_for(repo, "receipts-publish.yml", head_commit, minutes=30)  # the publisher is started by the run
+    comments = json.loads(_gh("api", f"repos/{repo}/issues/{copy_number}/comments"))
+    mine = [c["body"] for c in comments if "<!-- receipts:comment -->" in c.get("body", "")]
+    (out / "comment.md").write_text(mine[-1] if mine else "")
+    _gh("pr", "close", copy_number, "--repo", repo, "--delete-branch")
+    return {"copy_pull_request": copy_number, "run": run["databaseId"], "base_commit": base_commit,
+            "head_commit": head_commit}  # fmt: skip
+
+
+def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, extra_tests: Path | None,
+           go: bool) -> int:  # fmt: skip
+    number = entry["number"]
+    # The pull request's base, as merged: the first parent of its merge commit (the main code it landed on).
+    entry["base_sha_for_replay"] = _git(upstream, "rev-parse", f"{entry['merge_commit_sha']}^1")
+    steps = plan(entry, mode, copy, upstream)
+    print(json.dumps(steps, indent=1))
+    if not go:
+        print("(plan only: add --go to replay it)")
+        return 0
+    out = RESULTS / f"{number}-{mode}"
+    pull = json.loads(_gh("api", f"repos/{UPSTREAM}/pulls/{number}"))
+    title, body = clean_text(pull.get("title") or ""), clean_text(pull.get("body") or "")
+    _git(copy, "fetch", "--quiet", str(upstream), steps["base"], steps["merge"])
+
+    def head_tree() -> str:
+        tree = overlay_tree(copy, steps["base"], steps["applied"], steps["merge"])
+        return _with_patch(copy, tree, extra_tests) if mode == "plain-ai" and extra_tests else tree
+
+    text = f"{body}\n\n---\nReplayed from aiohttp's merged pull request {number} ({mode} mode), for Receipts' proof."
+    done = run_on_copy(copy=copy, repo=repo, base=steps["base"], head_tree=head_tree,
+                       title=title or f"Pull request {number}", text=text, out=out,
+                       branch=f"replay-{number}-{mode}")  # fmt: skip
+    key = out / "answer-key"
+    key.mkdir(exist_ok=True)
+    for status, path in steps["kept_aside"]:
+        if not status.startswith("D"):
+            target = key / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_git(upstream, "show", f"{steps['merge']}:{path}"))
+    (out / "replay.json").write_text(json.dumps({**steps, **done}, indent=1))
+    print(f"replayed {number} ({mode}) as pull request {done['copy_pull_request']}; results in {out}")
+    return 0
+
+
+def with_files(copy: Path, tree: str, files: dict[str, str]) -> str:
+    """The tree with these files set to these texts (used by proof/verdict_cases.py for made cases)."""
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        _git(copy, "read-tree", tree, env=env)
+        for path, text in files.items():
+            blob = subprocess.run(["git", "-C", str(copy), "hash-object", "-w", "--stdin"], input=text,
+                                  capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+            _git(copy, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        return _git(copy, "write-tree", env=env)
+
+
+def file_in_tree(copy: Path, tree: str, path: str) -> str:
+    return _git(copy, "cat-file", "-p", f"{tree}:{path}")
+
+
+def _with_patch(copy: Path, tree: str, patch: Path) -> str:
+    """The tree with plain Claude's tests applied (a patch made by proof/plain_ai.py)."""
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        _git(copy, "read-tree", tree, env=env)
+        _git(copy, "apply", "--cached", str(patch), env=env)
+        return _git(copy, "write-tree", env=env)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--pull", type=int, required=True)
+    parser.add_argument("--mode", choices=["hidden", "merged", "plain-ai"], default="hidden")
+    parser.add_argument("--upstream", type=Path, required=True, help="a local clone of aiohttp (read only)")
+    parser.add_argument("--copy", type=Path, required=True, help="a local clone of the copy")
+    parser.add_argument("--repo", required=True, help="the copy on GitHub, owner/name")
+    parser.add_argument("--extra-tests", type=Path, help="plain-ai mode: the patch of plain Claude's tests")
+    parser.add_argument(
+        "--go", action="store_true", help="really push, open and close; without it, plan only"
+    )
+    args = parser.parse_args(argv)
+    pool = {p["number"]: p for p in json.loads((DATA / "pr-pool.json").read_text())["pull_requests"]}
+    if args.pull not in pool:
+        print(f"pull request {args.pull} is not in the proof's pool")
+        return 1
+    return replay(pool[args.pull], args.mode, copy=args.copy, upstream=args.upstream, repo=args.repo,
+                  extra_tests=args.extra_tests, go=args.go)  # fmt: skip
+
+
+if __name__ == "__main__":
+    sys.exit(main())

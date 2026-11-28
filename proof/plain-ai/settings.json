@@ -1,0 +1,11 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "network": {
+      "allowedDomains": ["pypi.org", "files.pythonhosted.org"]
+    }
+  },
+  "permissions": {
+    "deny": ["WebFetch", "WebSearch"]
+  }
+}

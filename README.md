@@ -14,10 +14,10 @@ When a developer opens a pull request, Receipts:
 
 AI writes words and tests. Runs decide every verdict, and every AI sentence is checked before it is shown.
 
-> **Status: being built.** Steps 1 to 5 (first half), 9 and 10 run on every pull request of the copy
+> **Status: all ten steps are written.** The steps without AI run on every pull request of the copy
 > of aiohttp below. The AI job (steps 5.4, 7 and 8) is written and tested with stand-in answers; it is
-> switched off, and makes no real AI call, until the way to test it with Claude is agreed. This page
-> is updated as each step is built.
+> switched off, and makes no real AI call, until the way to test it with Claude is agreed. The proof's
+> scripts are written; the proof has not run yet.
 
 ## The ten steps
 
@@ -54,9 +54,15 @@ AI used plainly. The groups of pull requests are fixed before any run: `proof/da
 | Folder | Holds |
 |---|---|
 | `src/receipts/` | The tool |
-| `proof/` | Scripts that collect the proof's data and score the results |
+| `proof/` | Scripts that collect the proof's data, replay pull requests on the copy (`replay.py`), build the cases with a known cause (`verdict_cases.py`), run the side-by-side with plain Claude (`plain_ai.py`), and score the results (`score.py`, `results_table.py`) |
 | `tests/` | Tests of the tool, using recorded real data |
 
 ## Licence
 
 MIT. The copy of aiohttp keeps aiohttp's own Apache-2.0 licence.
+
+## The proof's results
+
+<!-- proof-results:start -->
+No results yet. The proof runs after the way to test the AI parts with Claude is agreed; the groups of pull requests were fixed before any run (`proof/data/split.json`).
+<!-- proof-results:end -->
