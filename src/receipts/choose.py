@@ -17,7 +17,7 @@ WHAT this file does
       a test file                  -> the tests in it (the file itself)
       a data file that tests read  -> the tests in the same folder
       dependencies, settings, C code, unknown -> every test
-      documentation                -> none
+      documentation, CI configuration (.github/ except receipts.toml) -> none
     Always added: tests that failed on the main code in the last 50 full runs,
     tests with no entry in the map yet, and the project's own always-run list.
 
@@ -56,6 +56,7 @@ from typing import Any
 
 from receipts.changes import (
     C_CODE,
+    CI_CONFIG,
     CODE,
     DEPENDENCIES_OR_SETTINGS,
     DOCUMENTATION,
@@ -156,7 +157,7 @@ def choose_tests(
 
     for changed in changes.files:
         kind = changed.kind
-        if kind == DOCUMENTATION:
+        if kind in (DOCUMENTATION, CI_CONFIG):
             continue
         if kind in EVERY_TEST_KINDS:
             choice.run_everything(f"{changed.path} ({kind.replace('_', ' ')}) can affect anything")

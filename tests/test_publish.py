@@ -22,7 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from receipts.publish import MARKER, RunFilesError, _was_chosen, load_run, render, safe
+from receipts.misses import was_chosen
+from receipts.publish import MARKER, RunFilesError, load_run, render, safe
 
 FIXTURES = Path(__file__).parent / "fixtures"
 URL = "https://github.com/Sriram-a123/aiohttp-receipts-demo/actions/runs/1"
@@ -67,7 +68,7 @@ def test_comment_with_failures_and_verdicts(tmp_path):
     body = render(run, run_url=URL, head_sha="3f9c2ab")
     assert "9 passed, 3 failed, 1 caused by this change." in body
     assert "`tests/test_web_response.py::test_last_modified_timestamp`: **Caused by this change**" in body
-    assert "passed 0 of 3 reruns on the new code; 2 of 2 on the old code; runs changed lines" in body
+    assert "passed 0 of 3 reruns on the new code; 2 of 2 on the old code; runs the changed code" in body
 
 
 def test_text_from_the_run_cannot_mention_or_render():
@@ -86,8 +87,25 @@ def test_broken_files_mean_no_comment(tmp_path):
 
 def test_which_failures_were_chosen():
     choice = {"targets": {"tests/test_a.py": [], "tests/sub": [], "tests/test_b.py::test_x": []}}
-    assert _was_chosen("tests/test_a.py::test_anything", choice)
-    assert _was_chosen("tests/sub/test_c.py::test_y", choice)
-    assert _was_chosen("tests/test_b.py::test_x", choice)
-    assert not _was_chosen("tests/test_b.py::test_other", choice)
-    assert _was_chosen("tests/anything.py::t", {"everything": True, "targets": {}})
+    assert was_chosen("tests/test_a.py::test_anything", choice)
+    assert was_chosen("tests/sub/test_c.py::test_y", choice)
+    assert was_chosen("tests/test_b.py::test_x", choice)
+    assert not was_chosen("tests/test_b.py::test_other", choice)
+    assert was_chosen("tests/anything.py::t", {"everything": True, "targets": {}})
+
+
+def test_many_failures_with_one_error_are_one_entry(tmp_path):
+    """Pull request 2 on the copy broke 155 tests with one error; the comment must show one entry."""
+    text = "TypeError: Unsupported type for last_modified: <class 'float'>"
+    investigation = [
+        {"test": f"tests/test_web_sendfile_functional.py::test_{n}", "verdict": "caused", "failure": text,
+         "evidence": ({"new_reruns_passed": [False] * 3, "old_runs_passed": [True] * 2, "ran_changed_line": True}
+                      if n < 3 else {"grouped_with": ["x"]})}
+        for n in range(155)
+    ]  # fmt: skip
+    run = load_run(_run_dir(tmp_path, FIXTURES / "broken_setter" / "junit.xml", investigation))
+    body = render(run, run_url=URL, head_sha="c5ba522")
+    assert body.count("**Caused by this change**") == 1
+    assert "155 tests with one error, for example" in body
+    assert "error: `TypeError: Unsupported type for last_modified: &lt;class 'float'&gt;`" in body
+    assert "passed 0 of 3 reruns on the new code; 2 of 2 on the old code; runs the changed code" in body

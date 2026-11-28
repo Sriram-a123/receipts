@@ -56,6 +56,7 @@ TEST_DATA = "test_data"  # a non-Python file inside the tests folder (tests read
 DEPENDENCIES_OR_SETTINGS = "dependencies_or_settings"
 C_CODE = "c_code"
 DOCUMENTATION = "documentation"
+CI_CONFIG = "ci_config"  # files under .github/ other than Receipts' own settings: no test reads them
 UNKNOWN = "unknown"
 
 _SETTINGS_NAMES = {
@@ -109,7 +110,15 @@ def file_kind(path: str, package_prefix: str) -> str:
         return C_CODE
     if path.startswith(package_prefix) and suffix == ".py":
         return CODE
-    if name in _SETTINGS_NAMES or path.startswith(("requirements/", ".github/")):
+    # Receipts' own settings decide how the box runs tests, so a change to them can affect anything.
+    # Other files under .github/ (workflows, templates, bot settings) are read by no test: on 28 Nov
+    # 2026 a pull request on the copy of aiohttp ran every test only because workflow files had
+    # changed on the main code since the newest record; none of them can change a test's result.
+    if path == ".github/receipts.toml":
+        return DEPENDENCIES_OR_SETTINGS
+    if path.startswith(".github/"):
+        return CI_CONFIG
+    if name in _SETTINGS_NAMES or path.startswith("requirements/"):
         return DEPENDENCIES_OR_SETTINGS
     if path.startswith(_DOC_FOLDERS) or (suffix in _DOC_SUFFIXES and "/" not in path):
         return DOCUMENTATION

@@ -163,6 +163,18 @@ def _investigate(args: argparse.Namespace) -> int:
     choice = json.loads((args.run_dir / "choice.json").read_text())
     changed_lines = {f["path"]: f["added_lines"] for f in choice["changed_files"] if f.get("added_lines")}
     ran_changed = tests_that_ran_lines(args.run_dir / "chosen.coverage", changed_lines)
+    # Added lines are checked in step 4's fresh coverage. Removed lines no longer exist in the new
+    # code, so for them the record's test map answers instead: which tests ran the changed function
+    # on the main code. Pull request 2 on the copy only REMOVED lines from a setter; without this,
+    # every failing test was reported as running "none of the changed lines", which was wrong.
+    map_file = args.record / "test-map.json.gz"
+    if map_file.exists():
+        with gzip.open(map_file, "rt") as handle:
+            test_map = json.load(handle)
+        for changed in choice["changed_files"]:
+            for function in changed.get("functions", []):
+                for index in test_map["functions"].get(f"{changed['path']}::{function}", []):
+                    ran_changed.add(test_map["tests"][index])
     history_file = args.record / "history.json"
     history = json.loads(history_file.read_text()) if history_file.exists() else []
 

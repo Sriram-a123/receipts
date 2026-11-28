@@ -98,6 +98,7 @@ def test_a_change_inside_one_function_chooses_only_its_tests():
     [
         ("docs/client.rst", "documentation", False, []),
         ("requirements/test.txt", "dependencies_or_settings", True, []),
+        (".github/workflows/ci-cd.yml", "ci_config", False, []),
         ("aiohttp/_http_parser.pyx", "c_code", True, []),
         ("tools/gen.py", "unknown", True, []),
         ("tests/test_web_response.py", "test", False, ["tests/test_web_response.py"]),

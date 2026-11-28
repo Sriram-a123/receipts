@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
+from receipts.misses import was_chosen
 from receipts.record import node_id
 
 MARKER = "<!-- receipts:comment -->"
@@ -214,8 +215,8 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
         lines.append(line)
         for reason, count in _reason_groups(choice.get("targets", {}))[:6]:
             lines.append(f"- {count:,}: {safe(reason, 160)}")
-    if run.full is not None:
-        not_chosen_failed = [t for t in run.full.failed_tests if not _was_chosen(t, choice)]
+    if run.full is not None and not choice.get("everything"):
+        not_chosen_failed = [t for t in run.full.failed_tests if not was_chosen(t, choice)]
         if not not_chosen_failed:
             lines.append(
                 f"- Trial period: every test also ran ({run.full.total:,}). No test that was left out failed."
@@ -227,19 +228,27 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
             )
     lines.append("")
 
-    # Failures: step 5.
+    # Failures: step 5. Failures with the same verdict and the same error are one entry, showing the
+    # error once and a few of the tests as examples: pull request 2 on the copy of aiohttp broke 155
+    # tests with one error, and listing them one by one buried the one thing a developer needs.
     lines += ["#### Failures", ""]
     if not run.investigation and chosen.failed == 0:
         lines.append("None.")
-    for failure in run.investigation[:MAX_FAILURES_SHOWN]:
-        verdict = VERDICT_WORDS.get(str(failure.get("verdict")), "Undetermined")
-        evidence = failure.get("evidence", {})
-        lines.append(f"- `{safe(str(failure.get('test', '')), 180)}`: **{verdict}**")
-        details = _evidence_line(evidence)
+    for verdict_name, error, members in _failure_groups(run.investigation)[:MAX_FAILURES_SHOWN]:
+        verdict = VERDICT_WORDS.get(verdict_name, "Undetermined")
+        if len(members) == 1:
+            lines.append(f"- `{safe(str(members[0].get('test', '')), 180)}`: **{verdict}**")
+        else:
+            examples = ", ".join(f"`{safe(str(m.get('test', '')), 120)}`" for m in members[:3])
+            lines.append(f"- **{verdict}**: {len(members):,} tests with one error, for example {examples}")
+        if error:
+            lines.append(f"  - error: `{safe(error, 240)}`")
+        investigated = next(
+            (m for m in members if m.get("evidence", {}).get("new_reruns_passed")), members[0]
+        )
+        details = _evidence_line(investigated.get("evidence", {}))
         if details:
             lines.append(f"  - {details}")
-    if len(run.investigation) > MAX_FAILURES_SHOWN:
-        lines.append(f"- … and {len(run.investigation) - MAX_FAILURES_SHOWN} more; see the run.")
     lines += [
         "",
         "---",
@@ -249,6 +258,26 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
         ),
     ]
     return "\n".join(lines) + "\n"
+
+
+_ORDER = ["caused: cannot start", "caused: test order", "caused", "undetermined", "flaky, may be new"]
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in str(text).splitlines() if line.strip()), "")
+
+
+def _failure_groups(investigation: list[dict[str, Any]]) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    """Failures grouped by (verdict, error's first line), most urgent verdicts first."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for failure in investigation:
+        key = (str(failure.get("verdict", "undetermined")), _first_line(failure.get("failure", "")))
+        groups.setdefault(key, []).append(failure)
+    ordered = sorted(
+        groups.items(),
+        key=lambda item: (_ORDER.index(item[0][0]) if item[0][0] in _ORDER else len(_ORDER), -len(item[1])),
+    )
+    return [(verdict, error, members) for (verdict, error), members in ordered]
 
 
 def _evidence_line(evidence: dict[str, Any]) -> str:
@@ -261,7 +290,7 @@ def _evidence_line(evidence: dict[str, Any]) -> str:
         parts.append(f"{sum(1 for x in old if x)} of {len(old)} on the old code")
     if "ran_changed_line" in evidence:
         parts.append(
-            "runs changed lines" if evidence["ran_changed_line"] else "runs none of the changed lines"
+            "runs the changed code" if evidence["ran_changed_line"] else "runs none of the changed code"
         )
     if evidence.get("failed_on_main_runs"):
         parts.append(f"failed on the main code in {evidence['failed_on_main_runs']} recent full runs")
@@ -270,15 +299,6 @@ def _evidence_line(evidence: dict[str, Any]) -> str:
     if evidence.get("grouped_with"):
         parts.append("same error as the investigated tests of its group")
     return "; ".join(parts)
-
-
-def _was_chosen(test: str, choice: dict[str, Any]) -> bool:
-    if choice.get("everything"):
-        return True
-    targets = choice.get("targets", {})
-    if test in targets:
-        return True
-    return any(test.startswith((t.rstrip("/") + "/", t + "::")) for t in targets)
 
 
 def _gh(args: list[str], payload: dict[str, Any] | None = None) -> Any:

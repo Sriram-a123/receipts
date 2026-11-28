@@ -24,6 +24,7 @@ import pytest
 
 from receipts.changes import (
     C_CODE,
+    CI_CONFIG,
     CODE,
     DEPENDENCIES_OR_SETTINGS,
     DOCUMENTATION,
@@ -121,6 +122,7 @@ def test_a_new_function_is_reported_as_new(repo: Path):
         ("requirements/test.txt", DEPENDENCIES_OR_SETTINGS),
         ("setup.py", DEPENDENCIES_OR_SETTINGS),
         (".github/receipts.toml", DEPENDENCIES_OR_SETTINGS),
+        (".github/workflows/ci-cd.yml", CI_CONFIG),
         ("aiohttp/_http_parser.pyx", C_CODE),
         ("vendor/llhttp/src/api.c", C_CODE),
         ("docs/client.rst", DOCUMENTATION),
