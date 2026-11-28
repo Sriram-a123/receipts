@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="aiohttp_test_suite" errors="0" failures="0" skipped="0" tests="12" time="1.453" timestamp="2026-11-28T19:17:44.080494+05:30" hostname="redacted"><testcase classname="tests.test_web_response" name="test_last_modified_initial" file="tests/test_web_response.py" line="256" time="0.001"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string" file="tests/test_web_response.py" line="261" time="0.001"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_timestamp" file="tests/test_web_response.py" line="269" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_datetime" file="tests/test_web_response.py" line="281" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_datetime_and_timestamp_round_consistently" file="tests/test_web_response.py" line="290" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_reset" file="tests/test_web_response.py" line="307" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_invalid_type" file="tests/test_web_response.py" line="315" time="0.002"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string_invalid[xxyyzz]" file="tests/test_web_response.py" line="322" time="0.001"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string_invalid[Tue, 08 Oct 4446413 00:56:40 GMT]" file="tests/test_web_response.py" line="322" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_string_invalid[Tue, 08 Oct 2000 00:56:80 GMT]" file="tests/test_web_response.py" line="322" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_naive_datetime_deprecated[no-tzinfo]" file="tests/test_web_response.py" line="415" time="0.001"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_web_response" name="test_last_modified_naive_datetime_deprecated[tzinfo-without-offset]" file="tests/test_web_response.py" line="415" time="0.000"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>
