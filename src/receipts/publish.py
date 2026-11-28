@@ -78,6 +78,7 @@ class RunResults:
     investigation: list[dict[str, Any]]
     timings: dict[str, int]
     misses: list[dict[str, Any]] = field(default_factory=list)
+    think: dict[str, Any] | None = None  # the AI job's result (think.json), when that job ran
 
 
 def _read_json(path: Path) -> Any:
@@ -109,7 +110,17 @@ def path_too_large(path: Path) -> bool:
     return path.stat().st_size > MAX_FILE_BYTES
 
 
-def load_run(folder: Path) -> RunResults:
+def load_think(folder: Path | None) -> dict[str, Any] | None:
+    """The AI job's think.json, as data; None when the AI job did not run (switched off, or no file)."""
+    if folder is None or not (folder / "think.json").exists():
+        return None
+    think = _read_json(folder / "think.json")
+    if not isinstance(think, dict):
+        raise RunFilesError("think.json has the wrong shape")
+    return think
+
+
+def load_run(folder: Path, think_folder: Path | None = None) -> RunResults:
     """Read and check the run job's files; raise RunFilesError if anything is wrong."""
     choice = _read_json(folder / "choice.json")
     if not isinstance(choice, dict) or not isinstance(choice.get("targets"), dict):
@@ -134,6 +145,7 @@ def load_run(folder: Path) -> RunResults:
     if not isinstance(misses, list):
         raise RunFilesError("misses.json has the wrong shape")
     return RunResults(
+        think=load_think(think_folder),
         misses=misses,
         choice=choice,
         chosen=_count(chosen_report),
@@ -149,6 +161,19 @@ def safe(text: str, limit: int = 200) -> str:
     text = re.sub(r"@(?=\w)", "@\u200b", text)  # a zero-width space stops GitHub from notifying anyone
     text = text.replace("<", "&lt;").replace(">", "&gt;")
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def fenced(text: str, language: str = "", limit: int = 3000) -> str:
+    """Text the AI wrote, shown only inside a code box: nothing in it can render, link or mention anyone.
+
+    The fence is longer than any run of backticks inside the text, so the text
+    cannot close the box early and escape into the comment.
+    """
+    text = str(text).replace("\r", "")
+    text = text if len(text) <= limit else text[: limit - 1] + "…"
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{language}\n{text}\n{fence}"
 
 
 def _duration(seconds: int | None) -> str:
@@ -262,15 +287,55 @@ def render(run: RunResults, *, run_url: str, head_sha: str) -> str:
         details = _evidence_line(investigated.get("evidence", {}))
         if details:
             lines.append(f"  - {details}")
-    lines += [
-        "",
-        "---",
-        (
-            f"<sub>Every line above comes from a run: [see the run]({run_url}). "
-            "Receipts is in its trial period: it changes nothing for this project.</sub>"
-        ),
-    ]
+    if run.think is not None:
+        lines += ["", *_note_part(run.think)]
+    footer = (
+        f"<sub>Every line above comes from a run: [see the run]({run_url}). "
+        "Receipts is in its trial period: it changes nothing for this project."
+    )
+    if run.think is not None and run.think.get("real_calls"):
+        footer += f" AI cost for this pull request: ${float(run.think.get('cost_usd', 0)):.2f}."
+    lines += ["", "---", footer + "</sub>"]
     return "\n".join(lines) + "\n"
+
+
+def _note_part(think: dict[str, Any]) -> list[str]:
+    """Step 8 in the comment: the suggested note in a code box, or why there is none. Never committed."""
+    lines = ["#### Release note", ""]
+    if think.get("status") == "not run":
+        return [*lines, f"Not written: {safe(str(think.get('reason', '')), 300)}."]
+    note = think.get("note") or {}
+    status = note.get("status")
+    if status == "drafted":
+        file_name = safe(str(note.get("file", "")), 120)
+        lines.append(
+            f"Suggested note, to add as `{file_name}` (type **{safe(str(note.get('type', '')), 40)}**:"
+            f" {safe(str(note.get('type_reason', '')), 200)}):"
+        )
+        lines += ["", fenced(str(note.get("text", "")), "rst", limit=1500), ""]
+        sources = ", ".join(safe(str(x), 40) for x in note.get("sources", []))
+        lines.append(f"Every sentence rests on: {sources}.")
+        if note.get("cut"):
+            lines.append(f"{len(note['cut'])} drafted sentence(s) were cut: the facts did not support them.")
+    elif status == "checked existing":
+        for check in note.get("checks", []):
+            name = safe(str(check.get("file", "")), 120)
+            if check.get("status") == "fine":
+                lines.append(f"- `{name}`: its type and its code names match the change.")
+            else:
+                problems = "; ".join(safe(str(x), 200) for x in check.get("problems", []))
+                lines.append(f"- `{name}`: {problems}")
+    elif status == "not needed":
+        lines.append(f"No note needed: {safe(str(note.get('reason', '')), 200)}.")
+    elif status == "failed checks":
+        problems = "; ".join(safe(str(x), 200) for x in note.get("problems", []))
+        lines.append(f"A draft was written, but it failed the checks, so it is not shown: {problems}.")
+    elif status in ("nothing supported", "refused"):
+        reason = note.get("reason") or "the facts did not support any drafted sentence"
+        lines.append(f"No note suggested: {safe(str(reason), 200)}.")
+    else:
+        lines.append(f"Not written: {safe(str(note.get('reason', 'the AI step did not run')), 300)}.")
+    return lines
 
 
 _ORDER = ["caused: cannot start", "caused: test order", "caused", "undetermined", "flaky, may be new"]
@@ -330,6 +395,32 @@ def find_pull_request(repo: str, *, head_sha: str, head_branch: str, head_owner:
     pulls = _gh([f"repos/{repo}/pulls?state=open&head={head_owner}:{head_branch}&per_page=100"])
     matching = [p["number"] for p in pulls if p["head"]["sha"] == head_sha]
     return matching[0] if len(matching) == 1 else None
+
+
+def mark_for(run: RunResults) -> tuple[str, str]:
+    """Step 9.6: Receipts' own mark. Red only for a failure caused by the change, or undetermined."""
+    red = [f for f in run.investigation if f.get("turns_mark_red")]
+    if red:
+        return "failure", f"{len(red)} failed test(s) caused by this change, or undetermined"
+    return "success", "no failed test is caused by this change"
+
+
+def set_mark(repo: str, head_sha: str, conclusion: str, title: str) -> None:
+    """Set Receipts' mark on the pull request's commit (a check run: it can also be "neutral").
+
+    "neutral" is used when Receipts itself had a problem: an error inside
+    Receipts never turns a pull request red (page 02, "If Receipts itself breaks").
+    """
+    _gh(
+        ["-X", "POST", f"repos/{repo}/check-runs"],
+        {
+            "name": "Receipts",
+            "head_sha": head_sha,
+            "status": "completed",
+            "conclusion": conclusion,
+            "output": {"title": title[:200], "summary": title[:1000]},
+        },
+    )
 
 
 def post_or_update(repo: str, pull_number: int, body: str) -> str:

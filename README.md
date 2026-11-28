@@ -14,8 +14,10 @@ When a developer opens a pull request, Receipts:
 
 AI writes words and tests. Runs decide every verdict, and every AI sentence is checked before it is shown.
 
-> **Status: being built.** Nothing below runs yet except the setup checks and the proof's data
-> collection. This page is updated as each step is built.
+> **Status: being built.** Steps 1 to 5 (first half), 9 and 10 run on every pull request of the copy
+> of aiohttp below. The AI job (steps 5.4, 7 and 8) is written and tested with stand-in answers; it is
+> switched off, and makes no real AI call, until the way to test it with Claude is agreed. This page
+> is updated as each step is built.
 
 ## The ten steps
 

@@ -29,6 +29,10 @@ WHY this particular way
     - The SDK is imported only inside ClaudeModel, so the jobs that never call a
       model do not need it installed (it is the optional "ai" group).
 
+    - One `Budget` is shared by every model the AI job uses: a call is refused
+      once the pull request's limit is spent (page 02: $2 per pull request by
+      default), and each call may spend at most what is left.
+
 EXAMPLE
     model = StandInModel([{"type": "bugfix", "reason": "...", "sentences": [...]}])
     answer = model.ask("Write the release note ...", {"pull_request": {...}}, NOTE_SCHEMA)
@@ -82,17 +86,37 @@ class StandInModel:
 
 
 @dataclass
+class Budget:
+    """The money one pull request's AI work may spend, shared by every model and the agent."""
+
+    limit_usd: float
+    spent_usd: float = 0.0
+
+    def left(self) -> float:
+        return max(0.0, self.limit_usd - self.spent_usd)
+
+    def spend(self, amount: float | None) -> None:
+        self.spent_usd += amount or 0.0
+
+
+@dataclass
 class ClaudeModel:
     """The real model, through the Claude Agent SDK. Refuses to run unless real calls are allowed."""
 
     model: str
     max_budget_usd: float
     allow_real_calls: bool = False
+    budget: Budget | None = None  # shared with the other models of the same pull request
 
     def ask(self, instructions: str, material: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
         if not self.allow_real_calls:
             raise ModelError("real model calls are switched off until the way to test them is agreed")
+        if self.budget is not None and self.budget.left() <= 0:
+            raise ModelError("the pull request's AI budget is spent")
         return asyncio.run(self._ask(build_prompt(instructions, material), schema))
+
+    def _call_budget(self) -> float:
+        return min(self.max_budget_usd, self.budget.left()) if self.budget else self.max_budget_usd
 
     async def _ask(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
         from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query  # the optional "ai" group
@@ -106,13 +130,15 @@ class ClaudeModel:
                 setting_sources=[],
                 cwd=empty_folder,
                 max_turns=1,
-                max_budget_usd=self.max_budget_usd,
+                max_budget_usd=self._call_budget(),
                 output_format={"type": "json_schema", "schema": schema},
             )
             result = None
             async for message in query(prompt=prompt, options=options):
                 if isinstance(message, ResultMessage):
                     result = message
+        if result is not None and self.budget is not None:
+            self.budget.spend(result.total_cost_usd)
         if result is None or result.is_error or not isinstance(result.structured_output, dict):
             raise ModelError("the model gave no answer of the required shape")
         return result.structured_output

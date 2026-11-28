@@ -27,6 +27,12 @@ WHAT this file does
         the verdict; writes receipts-out/investigation.json. The old code is set
         up only when something failed.
 
+    receipts think --run-dir receipts-run --record record --old-code .receipts-old-code \
+        --event "$GITHUB_EVENT_PATH" --repo o/r --out receipts-think [--real-calls]
+        (the AI job: steps 5.4, 7 and 8) runs the LangGraph flow and writes
+        think.json. Without --real-calls no model is ever called, and every AI
+        step records "not run" with the reason.
+
     receipts choose --record record/ --base <sha> --head HEAD --out choice/
         (step 3) writes choice/choice.json (the chosen tests with their reasons, or
         "every test") and choice/pytest-args.txt (one pytest target per line, for
@@ -59,13 +65,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+from receipts.ai.model import ModelError
 from receipts.box import Layout, freeze_command, install_command, pytest_command, run_box
 from receipts.changes import find_changes
 from receipts.choose import choose_tests
 from receipts.investigate import box_runner, failures_from_report, investigate, tests_that_ran_lines
 from receipts.ledger import add_entry, after_merge_misses, widen_level
 from receipts.misses import find_misses
-from receipts.publish import RunFilesError, find_pull_request, load_run, post_or_update, render
+from receipts.publish import (
+    RunFilesError,
+    find_pull_request,
+    load_run,
+    mark_for,
+    post_or_update,
+    render,
+    set_mark,
+)
 from receipts.record import add_to_history, build_test_map, read_junit
 from receipts.settings import load_settings
 
@@ -129,7 +144,8 @@ def _choose(args: argparse.Namespace) -> int:
         "changed_files": [
             {"path": f.path, "kind": f.kind, "status": f.status, "functions": sorted(f.functions),
              "outside_functions": f.outside_functions, "new_functions": sorted(f.new_functions),
-             "added_lines": f.added_lines if f.kind == "code" else []}
+             "added_lines": f.added_lines if f.kind == "code" else [],
+             "removed_count": len(f.removed_lines) if f.kind == "code" else 0}
             for f in changes.files
         ],
         "total_tests_in_map": len(test_map["tests"]) + len(test_map.get("unmapped_tests", [])),
@@ -142,23 +158,34 @@ def _choose(args: argparse.Namespace) -> int:
     return 0
 
 
+def _old_worktree(base: str, base_dir: Path) -> bool:
+    """Check out the old code next to the new code (a git worktree, with its submodules); no install."""
+    if (base_dir / ".git").exists():
+        return True
+    steps = [
+        ["git", "worktree", "add", "--force", "--detach", str(base_dir), base],
+        ["git", "-C", str(base_dir), "submodule", "update", "--init", "--depth", "1"],
+    ]
+    return all(subprocess.run(step, check=False).returncode == 0 for step in steps)
+
+
+def _install_box(code_dir: Path, settings: Path) -> bool:
+    """Install the project's test packages into code_dir/.venv, in the box (network on, no secrets)."""
+    if (code_dir / ".venv" / "bin" / "python").exists():
+        return True
+    install = subprocess.run(
+        ["receipts", "box", "--settings", str(settings), "install"], cwd=code_dir, check=False
+    )
+    return install.returncode == 0
+
+
 def _prepare_old_code(base: str, base_dir: Path, settings: Path) -> bool:
     """Check out the old code next to the new code (a git worktree) and install its packages in the box.
 
     The settings file comes from the pull request's own checkout: an old commit
     of the project may not have Receipts' settings file at all.
     """
-    steps = [
-        ["git", "worktree", "add", "--force", "--detach", str(base_dir), base],
-        ["git", "-C", str(base_dir), "submodule", "update", "--init", "--depth", "1"],
-    ]
-    for step in steps:
-        if subprocess.run(step, check=False).returncode != 0:
-            return False
-    install = subprocess.run(
-        ["receipts", "box", "--settings", str(settings), "install"], cwd=base_dir, check=False
-    )
-    return install.returncode == 0
+    return _old_worktree(base, base_dir) and _install_box(base_dir, settings)
 
 
 def _investigate(args: argparse.Namespace) -> int:
@@ -220,16 +247,25 @@ def _investigate(args: argparse.Namespace) -> int:
 def _publish(args: argparse.Namespace) -> int:
     """Step 9. Fail-open: any problem means no comment and a reason in the run's summary, never a red mark."""
 
+    def mark(conclusion: str, title: str) -> None:
+        if args.dry_run:
+            return
+        try:
+            set_mark(args.repo, args.head_sha, conclusion, title)
+        except RuntimeError as error:  # the mark is a convenience: its failure never stops the comment
+            print(f"the mark could not be set: {error}")
+
     def note(message: str) -> int:
         print(message)
         summary = Path(args.summary) if args.summary else None
         if summary:
             with summary.open("a") as handle:
                 handle.write(f"Receipts posted nothing: {message}\n")
+        mark("neutral", f"Receipts had a problem and says nothing: {message}")
         return 0
 
     try:
-        run = load_run(args.run_dir)
+        run = load_run(args.run_dir, args.think_dir)
     except (RunFilesError, ValueError, OSError) as error:
         return note(f"the run's files could not be read ({error})")
     body = render(run, run_url=args.run_url, head_sha=args.head_sha)
@@ -258,6 +294,7 @@ def _publish(args: argparse.Namespace) -> int:
     if pull is None:
         return note("no single open pull request has exactly this commit at its head")
     print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
+    mark(*mark_for(run))
     return 0
 
 
@@ -342,6 +379,88 @@ def _ledger(args: argparse.Namespace) -> int:
     return 0
 
 
+SMALL_MODEL = "claude-sonnet-5-5"  # page 02: every small call (the note, its checks, claims, explanations)
+WRITER_MODEL = "claude-opus-5-5"  # page 02: the test-writing agent of step 7.2
+AI_BUDGET_USD = 2.0  # page 02: the hard limit for one pull request, by default
+
+
+def _fetch_issue(repo: str, number: str) -> str:
+    """The linked issue's title and text, read with the job's read-only token; "" if it cannot be read."""
+    done = subprocess.run(
+        ["gh", "api", f"repos/{repo}/issues/{number}"], capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        return ""
+    issue = json.loads(done.stdout)
+    return f"{issue.get('title') or ''}\n\n{issue.get('body') or ''}"[:6000]
+
+
+def _not_built(name: str):
+    """A part of the AI job that is not written yet: it says so, and the other parts still run."""
+
+    def part(_: dict) -> dict:
+        raise ModelError(f"{name} is not built yet")
+
+    return part
+
+
+def _think(args: argparse.Namespace) -> int:
+    """The AI job. Writes think.json in every case, so the publisher can say what happened."""
+    from receipts.ai.job import JobInputs, JobParts, linked_issue, read_json, run_ai_job
+    from receipts.ai.model import Budget, ClaudeModel
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    out = args.out / "think.json"
+
+    def stop(reason: str) -> int:
+        out.write_text(json.dumps({"status": "not run", "reason": reason}, indent=1) + "\n")
+        print(f"AI job not run: {reason}")
+        return 0
+
+    choice = read_json(args.run_dir / "choice.json", None)
+    if not isinstance(choice, dict) or "base" not in choice:
+        return stop("the run job's files could not be read")
+    old_dir = args.old_code.resolve()
+    if not _old_worktree(choice["base"], old_dir):
+        return stop("the main code the pull request starts from could not be checked out")
+    settings_file = old_dir / ".github" / "receipts.toml"
+    if not settings_file.exists():
+        return stop("the main code has no Receipts settings file")
+    # Settings come from the main code, never from the pull request (see receipts.ai.job).
+    settings = load_settings(settings_file)
+    event = json.loads(args.event.read_text())
+    pull = event.get("pull_request") or {}
+    issue_number = linked_issue(pull.get("body") or "")
+    issue_text = _fetch_issue(args.repo, issue_number) if issue_number and args.repo else ""
+
+    budget = Budget(limit_usd=args.budget)
+    small = ClaudeModel(
+        model=SMALL_MODEL, max_budget_usd=0.5, allow_real_calls=args.real_calls, budget=budget
+    )
+    inputs = JobInputs(
+        run_dir=args.run_dir,
+        new_dir=Path.cwd(),
+        old_dir=old_dir,
+        record_dir=args.record if args.record and args.record.exists() else None,
+        settings=settings,
+        pull={"title": pull.get("title"), "body": pull.get("body"), "number": pull.get("number")},
+        issue_text=issue_text,
+        issue_number=issue_number,
+    )
+    parts = JobParts(
+        small_model=small,
+        budget=budget,
+        explain=_not_built("explaining failures (step 5.4)"),
+        write_round=_not_built("writing tests (step 7)"),
+        check_round=_not_built("checking written tests (step 7)"),
+    )
+    result = run_ai_job(inputs, parts, real_calls=args.real_calls)
+    result["status"] = "ran"
+    out.write_text(json.dumps(result, indent=1) + "\n")
+    print(f"AI job: steps {result['log']}; note: {result['note'].get('status')}; cost ${result['cost_usd']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="receipts")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -389,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--head-branch", default="", help="GitHub's own record of the run's branch")
     publish.add_argument("--head-owner", default="", help="owner of the repository the branch is in")
     publish.add_argument("--run-url", required=True, help="link to the run, shown in the footer")
+    publish.add_argument("--think-dir", type=Path, help="the AI job's files (think.json), if it ran")
     publish.add_argument("--summary", default="", help="file for the run's summary (GITHUB_STEP_SUMMARY)")
     publish.add_argument("--out", type=Path, help="also write the comment to this file")
     publish.add_argument("--dry-run", action="store_true", help="print the comment instead of posting it")
@@ -415,6 +535,23 @@ def main(argv: list[str] | None = None) -> int:
         "--download-dir", default="merged-pr-run", help="where the merged PR's run is saved"
     )
     ledger_cmd.set_defaults(handler=_ledger)
+
+    think = commands.add_parser("think", help="the AI job: steps 5.4, 7 and 8 (no real call unless asked)")
+    think.add_argument(
+        "--run-dir", type=Path, required=True, help="the run job's files (downloaded artifact)"
+    )
+    think.add_argument("--record", type=Path, help="step 1's record folder (the test map)")
+    think.add_argument(
+        "--old-code", type=Path, default=Path(".receipts-old-code"), help="where the main code goes"
+    )
+    think.add_argument("--event", type=Path, required=True, help="the pull request event (GITHUB_EVENT_PATH)")
+    think.add_argument("--repo", default="", help="owner/name, to read the linked issue")
+    think.add_argument(
+        "--budget", type=float, default=AI_BUDGET_USD, help="dollars this pull request may spend"
+    )
+    think.add_argument("--real-calls", action="store_true", help="allow real model calls (off by default)")
+    think.add_argument("--out", type=Path, required=True, help="folder to write think.json into")
+    think.set_defaults(handler=_think)
 
     # `receipts box install | pytest [args...] | freeze --out FILE`
     # The sealed box (receipts.box), configured by the project's .github/receipts.toml.

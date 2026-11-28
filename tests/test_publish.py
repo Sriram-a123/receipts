@@ -126,3 +126,56 @@ def test_trial_period_misses_are_named(tmp_path):
     body = render(load_run(run_dir), run_url=URL, head_sha="abc1234")
     assert "**Trial period: 1 miss(es).**" in body
     assert "`tests/test_web_response.py::test_last_modified_timestamp`" in body
+
+
+def _with_think(tmp_path: Path, think: dict) -> Path:
+    folder = tmp_path / "think"
+    folder.mkdir()
+    (folder / "think.json").write_text(json.dumps(think))
+    return folder
+
+
+def test_suggested_note_sits_in_a_code_box(tmp_path):
+    """Step 8 in the comment: the AI's note is shown only inside a code box, with its file and sources."""
+    run_dir = _run_dir(tmp_path, FIXTURES / "sample_last_modified" / "junit.xml", [])
+    think = {"status": "ran", "real_calls": True, "cost_usd": 0.04, "note": {
+        "status": "drafted", "type": "deprecation", "type_reason": "it adds a warning",
+        "file": "5304.deprecation.rst", "sources": ["pull_request.text", "table.row1"],
+        "text": "Deprecated naive datetimes in ``StreamResponse.last_modified`` @someone ```x```.",
+        "cut": [{"text": "Made it faster.", "reason": "not stated"}]}}  # fmt: skip
+    body = render(load_run(run_dir, _with_think(tmp_path, think)), run_url=URL, head_sha="a" * 40)
+    assert "#### Release note" in body
+    assert "Suggested note, to add as `5304.deprecation.rst` (type **deprecation**" in body
+    assert (
+        "\n````rst\nDeprecated naive datetimes" in body
+    )  # the fence is longer than the text's own backticks
+    assert "1 drafted sentence(s) were cut" in body
+    assert "AI cost for this pull request: $0.04." in body
+
+
+def test_ai_job_switched_off_shows_no_ai_parts(tmp_path):
+    run = load_run(_run_dir(tmp_path, FIXTURES / "sample_last_modified" / "junit.xml", []))
+    body = render(run, run_url=URL, head_sha="a" * 40)
+    assert "Release note" not in body and "AI cost" not in body
+
+
+def test_note_not_written_says_why(tmp_path):
+    run_dir = _run_dir(tmp_path, FIXTURES / "sample_last_modified" / "junit.xml", [])
+    think = {"status": "ran", "real_calls": False,
+             "note": {"status": "not run", "reason": "the release note: real model calls are switched off"}}  # fmt: skip
+    body = render(load_run(run_dir, _with_think(tmp_path, think)), run_url=URL, head_sha="a" * 40)
+    assert "Not written: the release note: real model calls are switched off." in body
+
+
+def test_mark_is_red_only_for_caused_or_undetermined():
+    from receipts.publish import RunResults, TestCounts, mark_for
+
+    def run(verdicts):
+        failures = [
+            {"verdict": v, "turns_mark_red": v.startswith("caused") or v == "undetermined"} for v in verdicts
+        ]
+        return RunResults(choice={}, chosen=TestCounts(), full=None, investigation=failures, timings={})
+
+    assert mark_for(run(["flaky, known", "environment"]))[0] == "success"
+    assert mark_for(run(["flaky, known", "caused"]))[0] == "failure"
+    assert mark_for(run(["undetermined"]))[0] == "failure"

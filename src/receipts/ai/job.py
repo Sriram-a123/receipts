@@ -1,0 +1,310 @@
+"""The AI job (`receipts think`): steps 5.4, 7 and 8 for one pull request, run by the LangGraph flow.
+
+WHAT this file does
+    `run_ai_job(inputs, parts)` runs the flow of receipts.ai.flow with five real
+    steps and returns one result (written to think.json for the publisher):
+
+      fetch_evidence    reads the run job's files and the code, and gathers the
+                        material every AI step needs (the RAG part): the
+                        failures to explain, the gaps of step 6, the public
+                        interface of the old and the new code, the notes the
+                        pull request already adds
+      explain_failures  step 5.4, for the failures whose verdict allows it
+      write_tests       step 7, one round of the test-writing agent
+      check_tests       step 7.3's gates on what the agent wrote
+      write_note        step 8: a drafted note, or a check of the author's note
+
+    Steps 5.4 and 7 are given as `parts` (functions), so the flow and its
+    rules are tested here with stand-ins, and the real parts live in their own
+    files.
+
+WHY it exists
+    All the AI work for a pull request happens in this one job (page 02, "The
+    four jobs"): it is the only job that holds the AI key, it never holds the
+    right to write on GitHub, and every piece of the pull request's code it
+    runs, runs inside the sealed box.
+
+WHY this particular way
+    - The project's settings and its note tool are read from the OLD code (the
+      main code the pull request starts from), never from the pull request: a
+      pull request could otherwise change which box image runs, or plant a
+      template that the note tool would execute here, next to the AI key.
+    - A step whose model call fails (real calls switched off, the budget spent,
+      the service down) records "not run" with the reason, and the other steps
+      go on: an AI problem never hides the results that need no AI.
+    - Step 7 runs only under page 02's conditions: there are gaps; no failure
+      is caused by this change (the comment then leads with that failure and the
+      writing waits); and at most 400 changed lines of the project's own code.
+      The fourth condition (the author can already write to the repository) is
+      checked by the workflow before this job starts.
+
+EXAMPLE
+    result = run_ai_job(inputs, parts)
+    result["note"]["status"] -> "drafted"
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from griffe import GriffeError
+
+from receipts.ai.model import Budget, Model, ModelError
+from receipts.ai.note import check_existing_note, gather_facts, write_note
+from receipts.interface import compare, public_interface
+from receipts.notes import existing_notes
+from receipts.settings import Settings
+
+MAX_CHANGED_LINES_FOR_TESTS = 400  # page 02, step 7: larger pull requests get no written tests
+MAX_FILE_BYTES = 20_000_000
+_LINKED_ISSUE = re.compile(r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s*#(\d+)", re.IGNORECASE)
+
+
+@dataclass
+class JobInputs:
+    """Everything the AI job reads. The run job's files are data from a box that ran the pull request."""
+
+    run_dir: Path  # the run job's files (choice.json, investigation.json, measure.json)
+    new_dir: Path  # the pull request's checkout
+    old_dir: Path | None  # the main code the pull request starts from (a git worktree), trusted
+    record_dir: Path | None  # step 1's record (the test map), for step 7's existing tests
+    settings: Settings  # read from the old code
+    pull: dict[str, Any]  # title, body, number
+    issue_text: str = ""
+    issue_number: str = ""
+
+
+@dataclass
+class JobParts:
+    """The models and the step functions the flow calls. Each part may raise ModelError."""
+
+    small_model: Model  # every small call: the note, its checks, claims, explanations
+    budget: Budget
+    explain: Callable[[dict[str, Any]], list[dict[str, Any]]]  # step 5.4, given the evidence
+    write_round: Callable[[dict[str, Any]], dict[str, Any]]  # step 7.2, one round; given the flow state
+    check_round: Callable[[dict[str, Any]], dict[str, Any]]  # step 7.3, gates; given the flow state
+    log: list[str] = field(default_factory=list)
+
+
+def read_json(path: Path, default: Any = None) -> Any:
+    """A run job file, as data, with a size cap; `default` when the file is missing."""
+    if not path.exists():
+        return default
+    if path.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError(f"{path.name} is larger than allowed")
+    return json.loads(path.read_text())
+
+
+def linked_issue(body: str) -> str:
+    """The issue the pull request says it fixes ("Fixes #5304"), or ""."""
+    match = _LINKED_ISSUE.search(body or "")
+    return match.group(1) if match else ""
+
+
+def _interface(inputs: JobInputs) -> dict[str, Any]:
+    """Public names added, removed and reshaped (read without running any code)."""
+    package = inputs.settings.package_prefix.strip("/")
+    if inputs.old_dir is None:
+        return {"added": [], "removed": [], "reshaped": [], "error": "the old code is not available"}
+    try:
+        old = public_interface(inputs.old_dir, package)
+        new = public_interface(inputs.new_dir, package)
+    except (GriffeError, ImportError, OSError, SyntaxError, ValueError) as error:  # the note step is told why
+        return {"added": [], "removed": [], "reshaped": [], "error": f"{type(error).__name__}: {error}"[:300]}
+    result: dict[str, Any] = compare(old, new)
+    result["names"] = sorted(new)
+    return result
+
+
+def gather_evidence(inputs: JobInputs) -> dict[str, Any]:
+    """The material of every AI step, read once (the RAG part: exact lookups, never a search by meaning)."""
+    choice = read_json(inputs.run_dir / "choice.json", {})
+    investigation = read_json(inputs.run_dir / "investigation.json", {}).get("failures", [])
+    measure = read_json(inputs.run_dir / "measure.json", None)
+    changed = choice.get("changed_files", [])
+    interface = _interface(inputs)
+    known = {name for full in interface.get("names", []) for name in (full, full.split(".")[-1])}
+    for item in changed:
+        known.update(item.get("functions", []))
+        known.update(function.split(".")[-1].split("#")[0] for function in item.get("functions", []))
+    rules = inputs.settings.notes
+    added = [item["path"] for item in changed if item.get("status") == "A"]
+    code_lines = sum(
+        len(item.get("added_lines", [])) + int(item.get("removed_count", 0))
+        for item in changed
+        if item.get("kind") == "code"
+    )
+    return {
+        "pull": {
+            "title": str(inputs.pull.get("title") or ""),
+            "body": str(inputs.pull.get("body") or ""),
+            "number": inputs.pull.get("number"),
+        },
+        "issue": inputs.issue_text,
+        "issue_number": inputs.issue_number,
+        "choice": choice,
+        "kinds": sorted({item.get("kind", "unknown") for item in changed}),
+        "changed_lines_of_code": code_lines,
+        "failures": [f for f in investigation if f.get("ai_explains")],
+        "caused": [f["test"] for f in investigation if str(f.get("verdict", "")).startswith("caused")],
+        "measure": measure,
+        "interface": {k: interface.get(k, []) for k in ("added", "removed", "reshaped")},
+        "interface_error": interface.get("error"),
+        "known_names": sorted(known),
+        "existing_notes": existing_notes(added, rules) if rules else [],
+    }
+
+
+def writing_wanted(evidence: dict[str, Any]) -> tuple[bool, str]:
+    """Page 02's conditions for step 7 (the author's right to write is checked by the workflow)."""
+    measure = evidence.get("measure")
+    if measure is None:
+        return False, "step 6 did not run, so there are no gaps to write tests for"
+    if evidence["caused"]:
+        return False, "a test fails because of this change: that failure comes first, and the writing waits"
+    if evidence["changed_lines_of_code"] > MAX_CHANGED_LINES_FOR_TESTS:
+        return False, (
+            f"the pull request changes {evidence['changed_lines_of_code']} lines of code,"
+            f" more than {MAX_CHANGED_LINES_FOR_TESTS}"
+        )
+    if not measure.get("gaps"):
+        return False, "step 6 found no gaps"
+    return True, ""
+
+
+def _note(inputs: JobInputs, parts: JobParts, evidence: dict[str, Any], table: list[dict[str, Any]]) -> dict:
+    rules = inputs.settings.notes
+    if rules is None:
+        return {"status": "not run", "reason": "the project keeps no release notes"}
+    kinds = set(evidence["kinds"])
+    known = set(evidence["known_names"])
+    facts = gather_facts(
+        title=evidence["pull"]["title"],
+        body=evidence["pull"]["body"],
+        issue=evidence["issue"],
+        interface_diff=evidence["interface"],
+        table_rows=[{k: str(row.get(k, "")) for k in ("test", "before", "after")} for row in table],
+    )
+    if evidence["existing_notes"]:
+        checks = []
+        for note in evidence["existing_notes"]:
+            path = inputs.new_dir / note["path"]
+            text = path.read_text()[:4000] if path.is_file() else ""
+            checks.append(
+                check_existing_note(
+                    parts.small_model, note, text, facts, rules, kinds=kinds, known_names=known
+                )
+            )
+        return {"status": "checked existing", "checks": checks}
+    # The project's own note tool runs on the OLD code's copy of its settings and template: a template
+    # from the pull request would be executed here, in the job that holds the AI key.
+    return write_note(
+        parts.small_model,
+        parts.small_model,
+        facts,
+        rules,
+        kinds=kinds,
+        known_names=known,
+        project_root=inputs.old_dir,
+        issue_number=evidence["issue_number"] or str(evidence["pull"]["number"] or "0"),
+    )
+
+
+def _guarded(name: str, action: Callable[[], Any], fallback: Callable[[str], Any]) -> Any:
+    """Run one AI step; a model problem becomes a recorded "not run", never a crash of the job."""
+    try:
+        return action()
+    except ModelError as error:
+        return fallback(f"{name}: {error}")
+
+
+def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    """The five step functions the flow runs, bound to this pull request."""
+
+    def fetch_evidence(state: dict[str, Any]) -> dict[str, Any]:
+        evidence = gather_evidence(inputs)
+        wanted, reason = writing_wanted(evidence)
+        evidence["writing_wanted"], evidence["tests_reason"] = wanted, reason
+        gaps = len(evidence["measure"]["gaps"]) if wanted else 0
+        return {"evidence": evidence, "gaps_left": gaps, "budget_left": parts.budget.left()}
+
+    def explain_failures(state: dict[str, Any]) -> dict[str, Any]:
+        evidence = state["evidence"]
+        if not evidence["failures"]:
+            return {"explanations": []}
+        explanations = _guarded(
+            "explaining failures",
+            lambda: parts.explain(evidence),
+            lambda reason: [
+                {"test": f["test"], "status": "not run", "reason": reason} for f in evidence["failures"]
+            ],
+        )
+        return {"explanations": explanations}
+
+    def write_tests(state: dict[str, Any]) -> dict[str, Any]:
+        evidence = state["evidence"]
+        if not evidence["writing_wanted"]:
+            return {"writing": {"status": "not needed", "reason": evidence["tests_reason"]}}
+        return _guarded(
+            "writing tests",
+            lambda: parts.write_round(state),
+            lambda reason: {"writing": {**state.get("writing", {}), "status": "not run", "reason": reason}},
+        )
+
+    def check_tests(state: dict[str, Any]) -> dict[str, Any]:
+        writing = state.get("writing", {})
+        if writing.get("status") in ("not needed", "not run"):
+            return {"gaps_left": 0, "budget_left": parts.budget.left()}
+        update = _guarded(
+            "checking tests",
+            lambda: parts.check_round(state),
+            lambda reason: {"writing": {**writing, "status": "not run", "reason": reason}, "gaps_left": 0},
+        )
+        update["budget_left"] = parts.budget.left()
+        return update
+
+    def write_note_step(state: dict[str, Any]) -> dict[str, Any]:
+        table = state.get("writing", {}).get("table", [])
+        note = _guarded(
+            "the release note",
+            lambda: _note(inputs, parts, state["evidence"], table),
+            lambda reason: {"status": "not run", "reason": reason},
+        )
+        return {"note": note}
+
+    return {
+        "fetch_evidence": fetch_evidence,
+        "explain_failures": explain_failures,
+        "write_tests": write_tests,
+        "check_tests": check_tests,
+        "write_note": write_note_step,
+    }
+
+
+def run_ai_job(inputs: JobInputs, parts: JobParts, *, real_calls: bool) -> dict[str, Any]:
+    """Run the flow once for this pull request and return the result for think.json."""
+    from langgraph.checkpoint.memory import InMemorySaver  # the optional "ai" group
+
+    from receipts.ai.flow import build_flow
+
+    flow = build_flow(build_steps(inputs, parts), checkpointer=InMemorySaver())
+    thread = {"configurable": {"thread_id": f"pull-{inputs.pull.get('number')}"}}
+    state = flow.invoke({"round": 0}, config=thread)
+    evidence = state.get("evidence", {})
+    return {
+        "real_calls": real_calls,
+        "cost_usd": round(parts.budget.spent_usd, 4),
+        "budget_usd": parts.budget.limit_usd,
+        "explanations": state.get("explanations", []),
+        "writing": state.get("writing", {}),
+        "rounds": state.get("round", 0),
+        "note": state.get("note", {}),
+        "interface": evidence.get("interface", {}),
+        "interface_error": evidence.get("interface_error"),
+        "log": state.get("log", []),
+    }

@@ -42,7 +42,10 @@ MAX_ROUNDS = 2
 class FlowState(TypedDict, total=False):
     evidence: dict[str, Any]
     explanations: list[dict[str, Any]]
-    tests: Annotated[list[dict[str, Any]], operator.add]  # each writing round adds its kept tests
+    tests: Annotated[list[dict[str, Any]], operator.add]  # each writing round adds its candidate tests
+    writing: dict[
+        str, Any
+    ]  # step 7's results so far: kept, dropped, the "before and after" table, a question
     gaps_left: int
     budget_left: float
     round: int
