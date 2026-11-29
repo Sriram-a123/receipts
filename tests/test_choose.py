@@ -40,6 +40,7 @@ GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.
 
 
 SMALL_SETTINGS = """package_prefix = "pkg/"
+no_tests_read = ["docs/"]
 
 [box]
 image = "ghcr.io/astral-sh/uv@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca"
@@ -203,7 +204,9 @@ def test_the_pull_request_is_judged_on_its_own_change_while_tests_are_chosen_sin
     mapped = commit({".github/receipts.toml": SMALL_SETTINGS, "pkg/a.py": "def f():\n    return 1\n",
                      "pkg/b.py": "def g():\n    return 2\n", "tests/test_a.py": "", "tests/test_b.py": ""},
                     "the main code, recorded")  # fmt: skip
-    started_from = commit({"pkg/b.py": "def g():\n    return 3\n"}, "the main code moves on")
+    started_from = commit(
+        {"pkg/b.py": "def g():\n    return 3\n", "docs/x.rst": "notes\n"}, "the main code moves on"
+    )
     git("checkout", "-q", "-b", "feature")
     commit({"pkg/a.py": "def f():\n    return 10\n"}, "the pull request")
     git("checkout", "-q", "main")
@@ -221,7 +224,7 @@ def test_the_pull_request_is_judged_on_its_own_change_while_tests_are_chosen_sin
     assert choice["base"] == started_from and choice["map_commit"] == mapped
     assert choice["head"] == git("rev-parse", "HEAD")
     assert [f["path"] for f in choice["changed_files"]] == ["pkg/a.py"]
-    assert choice["changed_since_map"] == ["pkg/b.py"]
+    assert choice["changed_since_map"] == ["pkg/b.py"]  # docs/x.rst changed too, but no test reads it
     assert set(choice["targets"]) == {"tests/test_a.py::test_f", "tests/test_b.py::test_g"}
 
 

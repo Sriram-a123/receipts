@@ -184,7 +184,7 @@ def _choose(args: argparse.Namespace) -> int:
     every test runs, with the error named: choosing must never make a run smaller
     because of a fault of Receipts' own.
     """
-    from receipts.changes import folders_of_tests
+    from receipts.changes import NO_TESTS, folders_of_tests
     from receipts.choose import import_root
     from receipts.settings import LEVELS
 
@@ -276,7 +276,8 @@ def _choose(args: argparse.Namespace) -> int:
         "history_runs": len(history),  # full runs on the main code in step 1's history (50 at most)
         # Files that differ between the map's commit and the old code (changed on the main code since the
         # map was made): their tests were chosen too, but the pull request is not judged on them.
-        "changed_since_map": sorted({f.path for f in since_map.files} - own) if since_map is not changes else [],
+        "changed_since_map": sorted({f.path for f in since_map.files if f.kind != NO_TESTS} - own)
+        if since_map is not changes else [],  # files no test reads change no choice, so they are not named
         "widen_level": widen,
     }  # fmt: skip
     (args.out / "choice.json").write_text(json.dumps(document, indent=1) + "\n")
