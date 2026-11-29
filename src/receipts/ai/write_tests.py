@@ -366,6 +366,7 @@ class TestWriting:
         both = self._screen_both_fail(runs)
         if both:
             questions.append(both["question"])
+        gaps_by_id = {g["id"]: g for g in ws.gaps}
         measure = self.evidence["measure"]
         planted = [p for p in measure.get("planted", []) if p.get("outcome") in ("caught", "not caught", "timed out",
                                                                                    "no test runs this line")]  # fmt: skip
@@ -384,6 +385,11 @@ class TestWriting:
                     "code": c.code,
                     "pins_down": c.pins_down,
                     "receipt": decisions[c.name]["receipt"],
+                    "catches": [
+                        _gap_place(gaps_by_id[g])
+                        for g in decisions[c.name].get("caught", [])
+                        if g in gaps_by_id
+                    ],
                 }
                 for c in kept
             ],
@@ -396,6 +402,11 @@ class TestWriting:
             "feedback": feedback,
         }
         return {"writing": writing, "gaps_left": gaps_left}
+
+
+def _gap_place(gap: dict[str, Any]) -> dict[str, Any]:
+    """Where a planted bug a kept test catches sits, for the comment's guard table."""
+    return {k: gap.get(k) for k in ("path", "line", "before", "after")}
 
 
 @dataclass

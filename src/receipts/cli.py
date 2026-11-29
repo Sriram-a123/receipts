@@ -74,6 +74,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -96,11 +97,13 @@ from receipts.misses import find_misses
 from receipts.order import read_order
 from receipts.publish import (
     RunFilesError,
+    author_can_write,
+    existing_comment,
     find_pull_request,
     load_run,
     mark_for,
     post_or_update,
-    render,
+    run_facts,
     set_mark,
 )
 from receipts.record import add_to_history, build_test_map, read_junit
@@ -414,8 +417,44 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
         done_groups[key] = result
 
 
+def _main_settings(repo: str):
+    """The project's settings as they are on its main code (trusted), read through GitHub's API; defaults if none."""
+    from receipts.settings import SettingsError, parse_settings
+
+    done = subprocess.run(["gh", "api", f"repos/{repo}/contents/.github/receipts.toml",
+                           "-H", "Accept: application/vnd.github.raw"], capture_output=True, text=True, check=False)  # fmt: skip
+    try:
+        return parse_settings(done.stdout) if done.returncode == 0 else None
+    except (SettingsError, ValueError):
+        return None
+
+
+def _seconds_between(start: str, end: str | None) -> int | None:
+    from datetime import datetime
+
+    try:
+        first = datetime.fromisoformat(start)  # GitHub's times end in "Z", which Python 3.11+ reads
+        last = datetime.fromisoformat(end) if end else datetime.now(first.tzinfo)
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return max(0, int((last - first).total_seconds()))
+
+
 def _publish(args: argparse.Namespace) -> int:
     """Step 9. Fail-open: any problem means no comment and a reason in the run's summary, never a red mark."""
+    from datetime import date
+
+    from receipts.comment import Context, needs_attention, render
+    from receipts.memory import add_spend, remember, seen_elsewhere
+    from receipts.verdicts import failure_signature
+
+    summary = Path(args.summary) if args.summary else None
+
+    def log(message: str) -> None:
+        print(message)
+        if summary:
+            with summary.open("a") as handle:
+                handle.write(message + "\n")
 
     def mark(conclusion: str, title: str) -> None:
         if args.dry_run:
@@ -426,14 +465,19 @@ def _publish(args: argparse.Namespace) -> int:
             print(f"the mark could not be set: {error}")
 
     def note(message: str) -> int:
-        print(message)
-        summary = Path(args.summary) if args.summary else None
-        if summary:
-            with summary.open("a") as handle:
-                handle.write(f"Receipts posted nothing: {message}\n")
+        log(f"Receipts posted nothing: {message}")
         mark("neutral", f"Receipts had a problem and says nothing: {message}")
         return 0
 
+    gate_file = args.run_dir / "gate.json"
+    if gate_file.exists():
+        try:
+            gate = json.loads(gate_file.read_text())
+        except ValueError:
+            gate = {}
+        if gate.get("run") is False:  # the project's [start] settings: nothing to post, nothing wrong
+            log(f"Receipts did not run on this pull request: {str(gate.get('reason', ''))[:300]}")
+            return 0
     try:
         run = load_run(args.run_dir, args.think_dir)
     except (RunFilesError, ValueError, OSError) as error:
@@ -446,11 +490,6 @@ def _publish(args: argparse.Namespace) -> int:
         if pull is None:
             return note("no single open pull request has exactly this commit at its head")
     # 5.5: the failure memory, kept by the publisher: counts only, never a verdict.
-    from datetime import date
-
-    from receipts.memory import remember, seen_elsewhere
-    from receipts.verdicts import failure_signature
-
     memory_file = args.memory_in / "memory.json" if args.memory_in else None
     memory = json.loads(memory_file.read_text()) if memory_file and memory_file.exists() else []
     memory = memory if isinstance(memory, list) else []
@@ -459,7 +498,35 @@ def _publish(args: argparse.Namespace) -> int:
     for failure in run.investigation:
         signature = failure_signature(str(failure.get("failure", "")))
         seen[signature] = seen_elsewhere(memory, signature, pull or 0, today)
-    body = render(run, run_url=args.run_url, head_sha=args.head_sha, seen=seen)
+    # Step 10's record of misses (and the team's record): from the main code's record, never from the run's files.
+    ledger_file = args.record / "misses.json" if args.record else None
+    ledger = json.loads(ledger_file.read_text()) if ledger_file and ledger_file.exists() else []
+    log_file = args.run_dir / "chosen-log.txt"
+    config = (
+        re.search(r"configfile: (\S+)", log_file.read_text(errors="replace")[:20000])
+        if log_file.exists()
+        else None
+    )
+    facts = {"links": {}, "checks_ended": None}
+    if not args.dry_run and args.run_id:
+        try:
+            facts = run_facts(args.repo, args.run_id, args.run_url)
+        except RuntimeError as error:
+            print(f"the run's steps could not be read ({error}); the comment has no step links")
+    context = Context(
+        run_url=args.run_url,
+        head_sha=args.head_sha,
+        links=facts["links"],
+        seen=seen,
+        ledger=ledger if isinstance(ledger, list) else [],
+        checks_seconds=_seconds_between(args.run_started, facts["checks_ended"])
+        if args.run_started
+        else None,
+        comment_seconds=_seconds_between(args.run_started, None) if args.run_started else None,
+        author_can_write=author_can_write(args.repo, pull) if pull else None,
+        test_settings_file=config.group(1) if config else None,
+    )
+    body = render(run, context)
     if args.out:
         args.out.write_text(body)
     # The secret scan: nothing that looks like a key or password is ever posted. If the scanner is
@@ -479,10 +546,15 @@ def _publish(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(body)
         return 0
-    print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
+    # When the comment appears (page 02, 9.5): always; only when there is something to say; or never (log only).
+    settings = _main_settings(args.repo)
+    when = settings.comment_when if settings else "always"
+    if when == "never" or (when == "when_needed" and not needs_attention(run, context)
+                           and existing_comment(args.repo, pull) is None):  # fmt: skip
+        log(f"Receipts' comment, kept in this log (settings [comment] when = {when}):\n\n{body}")
+    else:
+        print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
     if args.memory_out:
-        from receipts.memory import add_spend
-
         args.memory_out.mkdir(parents=True, exist_ok=True)
         updated = remember(memory, pull, run.investigation, today)
         (args.memory_out / "memory.json").write_text(json.dumps(updated) + "\n")
@@ -946,6 +1018,11 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--head-owner", default="", help="owner of the repository the branch is in")
     publish.add_argument("--run-url", required=True, help="link to the run, shown in the footer")
     publish.add_argument("--think-dir", type=Path, help="the AI job's files (think.json), if it ran")
+    publish.add_argument("--record", type=Path, help="the main code's record (misses.json: step 10's record)")
+    publish.add_argument("--run-id", default="", help="the run's id, to link each number to its step's log")
+    publish.add_argument(
+        "--run-started", default="", help="when the run started (workflow_run.run_started_at)"
+    )
     publish.add_argument(
         "--memory-in", type=Path, help="folder with the failure memory (memory.json), if any"
     )
