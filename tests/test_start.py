@@ -121,3 +121,9 @@ def test_a_file_moved_out_of_a_watched_folder_counts_by_its_old_name(tmp_path, m
     _repo_with_a_pull_request(tmp_path, main_files, {"pkg/a.py -> lib/a.py": None})
     gate = _start(tmp_path, monkeypatch, {"action": "synchronize", "pull_request": PULL})
     assert gate["run"] is True
+
+
+def test_a_changed_file_with_letters_outside_ascii_counts_for_the_folders_rule(tmp_path, monkeypatch):
+    main_files = {".github/receipts.toml": SETTINGS + '\n[start]\npaths = ["pkg/"]\n', "pkg/a.py": "A = 1\n"}
+    _repo_with_a_pull_request(tmp_path, main_files, {"pkg/naïve.py": "B = 2\n"})
+    assert _start(tmp_path, monkeypatch, {"action": "synchronize", "pull_request": PULL})["run"] is True

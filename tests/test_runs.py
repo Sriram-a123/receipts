@@ -122,3 +122,13 @@ def test_waiting_lasts_until_every_run_of_the_workflow_has_finished(monkeypatch)
     monkeypatch.setattr(runs_module.time, "sleep", lambda seconds: None)
     run = runs_module.wait_for("o/r", "abc", "receipts-pr", minutes=5, clock=lambda: 0)
     assert run["id"] == 2
+
+
+def test_a_docs_change_with_letters_outside_ascii_still_reuses_the_results(tmp_path):
+    # git quotes such names unless asked for -z; a quoted name matched none of the project's lists, so a change
+    # to a document no test reads counted as "could affect anything" and the results were not reused.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _commit(tmp_path, {"pkg/a.py": "A = 1\n", "docs/café.rst": "one\n"})
+    first = code_fingerprint(tmp_path, SETTINGS, {"commit": "c1"}, "receipts@1")
+    _commit(tmp_path, {"docs/café.rst": "two\n"})
+    assert code_fingerprint(tmp_path, SETTINGS, {"commit": "c1"}, "receipts@1") == first
