@@ -367,8 +367,9 @@ def _existing_part(run: Any, context: Context) -> list[str]:
         ran = _link(f"{chosen.total:,}", "run", links)
         line = (f"Ran {ran} of {_int(total):,}{share}" if total else f"Ran {ran} chosen tests") + (
             f" in {duration(took)}." if took is not None else ".")  # fmt: skip
-        if run.timings.get("full_seconds"):
-            line += f" A full run takes about {duration(run.timings.get('full_seconds'))}."
+        full_seconds = run.timings.get("full_seconds") or choice.get("full_seconds_on_main")
+        if full_seconds:
+            line += f" A full run takes about {duration(full_seconds)}."
         lines.append(line)
         kinds: Counter = Counter()
         targets = choice.get("targets", {})

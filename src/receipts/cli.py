@@ -114,9 +114,14 @@ def _record(args: argparse.Namespace) -> int:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
 
-    test_map = build_test_map(args.coverage, args.root, package_prefix=args.package_prefix)
+    package_prefix = args.package_prefix or load_settings(args.settings).package_prefix
+    test_map = build_test_map(args.coverage, args.root, package_prefix=package_prefix)
     test_map["commit"] = args.commit
     results = read_junit(args.junit)
+    # Page 02, step 1's results: the number of tests and how long a full run takes (the comment shows both).
+    test_map["tests_total"] = len(results)
+    if args.seconds is not None:
+        test_map["full_seconds"] = args.seconds
     # Tests that ran in the full run but ran no line of the package: the map has no entry for them,
     # so step 3 cannot tie them to a change. Page 02, step 3.2: such tests always run.
     # Tests SKIPPED in the full run are left out: they ran nothing, and would only be skipped again.
@@ -133,6 +138,10 @@ def _record(args: argparse.Namespace) -> int:
 
     if args.packages:
         shutil.copyfile(args.packages, out / "packages.txt")
+    # Page 02, 1.3: how long each test took (step 6 bases its time limits on it).
+    from receipts.record import read_durations
+
+    (out / "durations.json").write_text(json.dumps(read_durations(args.junit), separators=(",", ":")))
 
     print(
         f"test map: {len(test_map['tests'])} tests, {len(test_map['functions'])} functions,"
@@ -207,6 +216,7 @@ def _choose(args: argparse.Namespace) -> int:
             for f in changes.files
         ],
         "total_tests_in_map": (len(test_map["tests"]) + len(test_map.get("unmapped_tests", []))) if test_map else None,
+        "full_seconds_on_main": test_map.get("full_seconds") if test_map else None,
         "map_commit": test_map["commit"] if test_map else None,
         "widen_level": widen,
     }  # fmt: skip
@@ -469,6 +479,21 @@ def _publish(args: argparse.Namespace) -> int:
         mark("neutral", f"Receipts had a problem and says nothing: {message}")
         return 0
 
+    if args.from_github:  # find both runs (checks, AI job) for this commit; whichever exists is posted
+        from receipts.runs import fetch
+
+        folder = Path(args.from_github)
+        found = fetch(args.repo, args.head_sha, folder)
+        if "pr" not in found or not found["pr"]["files"]:
+            log("Receipts posted nothing: the checks' run for this commit has no files yet")
+            return 0
+        args.run_dir = folder / "receipts-run"
+        args.think_dir = folder / "receipts-think" if found.get("ai", {}).get("files") else None
+        args.run_id, args.run_url = str(found["pr"]["id"]), found["pr"]["url"]
+        args.run_started = found["pr"]["started"]
+        args.ai_run = found.get("ai")
+    if args.run_dir is None:
+        return note("no run's files were given (--run-dir or --from-github)")
     gate_file = args.run_dir / "gate.json"
     if gate_file.exists():
         try:
@@ -511,6 +536,9 @@ def _publish(args: argparse.Namespace) -> int:
     if not args.dry_run and args.run_id:
         try:
             facts = run_facts(args.repo, args.run_id, args.run_url)
+            ai_run = getattr(args, "ai_run", None)
+            if ai_run:  # the AI job's steps live in their own run
+                facts["links"].update(run_facts(args.repo, str(ai_run["id"]), ai_run["url"])["links"])
         except RuntimeError as error:
             print(f"the run's steps could not be read ({error}); the comment has no step links")
     context = Context(
@@ -982,6 +1010,36 @@ def _start(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fingerprint(args: argparse.Namespace) -> int:
+    """A hash of everything that can change this pull request's results (receipts.runs.code_fingerprint)."""
+    from receipts.runs import code_fingerprint
+
+    map_file = args.record / "test-map.json.gz"
+    test_map = None
+    if map_file.exists():
+        with gzip.open(map_file, "rt") as handle:
+            test_map = json.load(handle)
+    value = code_fingerprint(Path("."), load_settings(args.settings), test_map, args.salt)
+    if args.github_output:
+        with Path(args.github_output).open("a") as handle:
+            handle.write(f"fingerprint={value}\n")
+    print(value)
+    return 0
+
+
+def _fetch(args: argparse.Namespace) -> int:
+    """Download this commit's newest finished Receipts runs' files (waiting for one workflow first, if asked)."""
+    from receipts.runs import fetch, wait_for
+
+    if args.wait_for and wait_for(args.repo, args.head_sha, args.wait_for, minutes=args.minutes) is None:
+        print(f"{args.wait_for} did not finish for {args.head_sha} within {args.minutes} minutes")
+        return 1
+    found = fetch(args.repo, args.head_sha, args.out)
+    (args.out / "runs.json").write_text(json.dumps(found, indent=1) + "\n")
+    print(json.dumps(found))
+    return 0
+
+
 def _setup(args: argparse.Namespace) -> int:
     """Propose .github/receipts.toml from the project's own files; print it, or write it if there is none."""
     from receipts.setup import propose
@@ -1009,7 +1067,11 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("--coverage", type=Path, required=True, help="coverage file recorded per test")
     record.add_argument("--junit", type=Path, required=True, help="JUnit report of the same run")
     record.add_argument("--root", type=Path, required=True, help="the project's checked-out folder")
-    record.add_argument("--package-prefix", required=True, help='the package folder, e.g. "aiohttp/"')
+    record.add_argument(
+        "--package-prefix", help="the package folder (default: the settings file's package_prefix)"
+    )
+    record.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"))
+    record.add_argument("--seconds", type=int, help="how long the full run took (the comment shows it)")
     record.add_argument("--commit", required=True, help="the commit the run tested")
     record.add_argument("--history-in", type=Path, help="history.json from the previous record, if any")
     record.add_argument("--packages", type=Path, help="installed packages of this run (pip freeze)")
@@ -1040,14 +1102,15 @@ def main(argv: list[str] | None = None) -> int:
     investigate_cmd.set_defaults(handler=_investigate)
 
     publish = commands.add_parser("publish", help="step 9: build the comment and post it (the publisher job)")
+    publish.add_argument("--run-dir", type=Path, help="the run job's files (downloaded artifact)")
     publish.add_argument(
-        "--run-dir", type=Path, required=True, help="the run job's files (downloaded artifact)"
+        "--from-github", default="", help="a folder: find and download this commit's runs there"
     )
     publish.add_argument("--repo", required=True, help="owner/name of the repository")
     publish.add_argument("--head-sha", required=True, help="GitHub's own record of the run's commit")
     publish.add_argument("--head-branch", default="", help="GitHub's own record of the run's branch")
     publish.add_argument("--head-owner", default="", help="owner of the repository the branch is in")
-    publish.add_argument("--run-url", required=True, help="link to the run, shown in the footer")
+    publish.add_argument("--run-url", default="", help="link to the run, shown in the footer")
     publish.add_argument("--think-dir", type=Path, help="the AI job's files (think.json), if it ran")
     publish.add_argument("--record", type=Path, help="the main code's record (misses.json: step 10's record)")
     publish.add_argument("--run-id", default="", help="the run's id, to link each number to its step's log")
@@ -1122,6 +1185,21 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--out", type=Path, required=True, help="folder to write gate.json into")
     start.add_argument("--github-output", default="", help="the job's output file (GITHUB_OUTPUT)")
     start.set_defaults(handler=_start)
+
+    fingerprint = commands.add_parser("fingerprint", help="a hash of everything that can change the results")
+    fingerprint.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"))
+    fingerprint.add_argument("--record", type=Path, required=True, help="step 1's record folder")
+    fingerprint.add_argument("--salt", default="", help="Receipts' own version (the pinned source)")
+    fingerprint.add_argument("--github-output", default="", help="the job's output file (GITHUB_OUTPUT)")
+    fingerprint.set_defaults(handler=_fingerprint)
+
+    fetch_cmd = commands.add_parser("fetch", help="download this commit's newest Receipts runs' files")
+    fetch_cmd.add_argument("--repo", required=True)
+    fetch_cmd.add_argument("--head-sha", required=True)
+    fetch_cmd.add_argument("--out", type=Path, required=True)
+    fetch_cmd.add_argument("--wait-for", default="", help="first wait for this workflow's run to finish")
+    fetch_cmd.add_argument("--minutes", type=int, default=60, help="how long to wait")
+    fetch_cmd.set_defaults(handler=_fetch)
 
     setup = commands.add_parser("setup", help="propose .github/receipts.toml from the project's own files")
     setup.add_argument("--root", type=Path, default=Path("."), help="the project's checked-out folder")
