@@ -1,0 +1,35 @@
+# Print the exact digest of a container image tag, to pin the sealed box's image by digest.
+#
+# WHAT this does: for the tag given (for example ghcr.io/astral-sh/uv:python3.13-bookworm),
+# prints the digest that tag points to today, in the form .github/receipts.toml needs
+# ("ghcr.io/astral-sh/uv@sha256:..."). Started by hand; it reads only public data.
+#
+# WHY: Receipts refuses an image that is not pinned by digest (a tag can be moved later),
+# and a registry's digests cannot be read without signing in to it from a laptop; GitHub's
+# runners can read them anonymously.
+
+name: image-digest
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "image and tag, e.g. ghcr.io/astral-sh/uv:python3.13-bookworm"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  digest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: The digest the tag points to today
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "${IMAGE%%:*}@${digest}" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker run --rm "${IMAGE%%:*}@${digest}" sh -c 'git --version; uv --version; python --version' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
