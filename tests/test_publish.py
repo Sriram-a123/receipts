@@ -179,6 +179,8 @@ def test_release_note_part(tmp_path):
     )  # the fence is longer than the text's own backticks
     assert 'Why "deprecation": it adds a warning. Interface comparison: 0 public names added' in body
     assert "Checked: accepted by the project's own tool" in body
+    # Says exactly what the name check covers: the project's own names (receipts.notes.projects_name_problem).
+    assert "every name of the project's code in it exists" in body
     assert "1 drafted sentence(s) were cut" in body
     assert "AI cost for this run: $0.04." in body
     assert "A release note is drafted (type: deprecation). The public interface is unchanged." in body

@@ -583,15 +583,16 @@ def _note_part(run: Any) -> list[str]:
         lines.append(f"Why \"{prose(note.get('type', ''), 40)}\": {prose(note.get('type_reason', ''), 200)}."
                      f" {compared}")  # fmt: skip
         lines.append("Sources: " + ", ".join(prose(s, 40) for s in note.get("sources", [])) + ".")
-        lines.append("Checked: accepted by the project's own tool; every code name exists; no issue number in the"
-                     " text; every sentence backed by its source.")  # fmt: skip
+        lines.append("Checked: accepted by the project's own tool; every name of the project's code in it exists;"
+                     " no issue number in the text; every sentence backed by its source.")  # fmt: skip
         if note.get("cut"):
             lines.append(f"{len(note['cut'])} drafted sentence(s) were cut: the facts did not support them.")
     elif status == "checked existing":
         for check in note.get("checks", []):
             name = code(check.get("file", ""), 120)
             if check.get("status") == "fine":
-                lines.append(f"- {name}: its type and its code names match the change, and so does its text.")
+                lines.append(f"- {name}: its type fits the rules, the names of the project's code in it exist, and"
+                             " its text matches the change.")  # fmt: skip
             else:
                 problems = "; ".join(prose(x, 200) for x in check.get("problems", []))
                 lines.append(f"- {name}: {problems}")
