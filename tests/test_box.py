@@ -247,3 +247,24 @@ def test_receipts_calls_itself_through_this_very_python():
     assert RECEIPTS[:2] == [sys.executable, "-m"]
     done = subprocess.run([*RECEIPTS, "box", "--help"], capture_output=True, text=True, check=False)
     assert done.returncode == 0 and "install" in done.stdout
+
+
+def test_the_checkouts_git_folder_is_read_only_inside_the_box(tmp_path):
+    # A hook, setting or filter written into .git would run outside the box, the next time Receipts calls
+    # git on the runner; the box may write the checkout's files, but never its .git.
+    from receipts.box import _docker_run
+
+    (tmp_path / ".git").mkdir()
+    layout = Layout(uid=1001, gid=118, home="/home/runner", workdir=str(tmp_path))
+    command = _docker_run(parse_settings(AIOHTTP_SETTINGS).box, layout, network=False)
+    mounts = [command[i + 1] for i, part in enumerate(command) if part == "-v"]
+    assert mounts == [f"{tmp_path}:{tmp_path}", f"{tmp_path}/.git:{tmp_path}/.git:ro"]
+
+
+def test_the_old_code_lives_next_to_the_checkout_never_inside_it(tmp_path):
+    from receipts.cli import old_code_dir
+
+    checkout = tmp_path / "copy"
+    checkout.mkdir()
+    place = old_code_dir(checkout)
+    assert place == tmp_path / "copy-receipts-old-code" and checkout not in place.parents

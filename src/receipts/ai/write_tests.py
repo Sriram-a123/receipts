@@ -428,6 +428,7 @@ class BoxCandidateRunner:
         self.counter += 1
         (workdir / self.scratch).mkdir(exist_ok=True)
         report = workdir / self.scratch / f"written-{self.counter}.xml"
+        report.unlink(missing_ok=True)  # an earlier report of the same name is never read as this run's
         words = single_run_args(workdir, keep_coverage=coverage)
         done = subprocess.run(
             [*self.box_cli, "pytest", "--time-limit", str(SECONDS_PER_BUG), "--", *words,

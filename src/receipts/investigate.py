@@ -225,6 +225,9 @@ def box_runner(box_cli: list[str], workdir: Path, report_dir: Path) -> RunOne:
     def run(test: str) -> tuple[bool, str]:
         counter["n"] += 1
         report = report_dir / f"rerun-{counter['n']}.xml"
+        report.unlink(
+            missing_ok=True
+        )  # an earlier step's report of the same name is never read as this run's
         done = subprocess.run(
             [*box_cli, "pytest", "--", *single_run_args(workdir), "-p", "no:cacheprovider",
              f"--junitxml={report}", test],
@@ -248,6 +251,9 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path):
     def run(tests: list[str], time_limit: int) -> dict:
         counter["n"] += 1
         report = report_dir / f"group-{counter['n']}.xml"
+        report.unlink(
+            missing_ok=True
+        )  # an earlier step's report of the same name is never read as this run's
         started = time.monotonic()
         done = subprocess.run(
             [*box_cli, "pytest", "--time-limit", str(time_limit), "--", *single_run_args(workdir),
@@ -281,6 +287,9 @@ def box_replay(box_cli: list[str], workdir: Path, report_dir: Path):
         counter["n"] += 1
         names = report_dir / f"replay-{counter['n']}.txt"
         report = report_dir / f"replay-{counter['n']}.xml"
+        report.unlink(
+            missing_ok=True
+        )  # an earlier step's report of the same name is never read as this run's
         names.write_text("".join(f"{t}\n" for t in tests))
         subprocess.run(
             [*box_cli, "pytest", "--time-limit", "600", "--", *single_run_args(workdir), "-p", "no:cacheprovider",

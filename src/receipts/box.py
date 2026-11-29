@@ -104,8 +104,8 @@ def _docker_run(box: BoxSettings, layout: Layout, *, network: bool) -> list[str]
     command += [
         "--user", f"{layout.uid}:{layout.gid}",
         # Every folder read-only except the scratch ones: the checkout (the one folder whose files the run
-        # must write: .venv, reports, coverage), an empty home folder, and /tmp, both in memory and thrown
-        # away with the container.
+        # must write: .venv, reports, coverage; its .git stays read-only, below), an empty home folder, and
+        # /tmp, both in memory and thrown away with the container.
         "--read-only",
         "--tmpfs", f"{layout.home}:uid={layout.uid},gid={layout.gid},mode=0755",
         "--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777",
@@ -118,6 +118,11 @@ def _docker_run(box: BoxSettings, layout: Layout, *, network: bool) -> list[str]
         "-e", f"HOME={layout.home}",
         "-e", f"UV_CACHE_DIR={CACHE_DIR}",
     ]  # fmt: skip
+    git = Path(layout.workdir) / ".git"
+    if git.exists():
+        # Read-only inside the box: a hook, setting or filter written there would run OUTSIDE the box the next
+        # time Receipts calls git on the runner (git diff, git checkout, git worktree).
+        command += ["-v", f"{git}:{git}:ro"]
     if layout.memory_bytes:
         command += ["--memory", str(layout.memory_bytes), "--memory-swap", str(layout.memory_bytes)]
     for name, value in sorted(box.env.items()):

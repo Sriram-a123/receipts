@@ -358,6 +358,7 @@ class BoxProbe:
         (folder / "probe_harness.py").write_text(HARNESS)
         probe = folder / f"probe-{self.counter}.py"
         result = folder / f"probe-{self.counter}.json"
+        result.unlink(missing_ok=True)  # an earlier result of the same name is never read as this call's
         probe.write_text(code)
         subprocess.run(
             [*self.box_cli, "python", str(folder / "probe_harness.py"), str(probe), str(result),

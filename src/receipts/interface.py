@@ -26,7 +26,7 @@ WHY this particular way
       change.
 
 EXAMPLE
-    old = public_interface(Path(".receipts-old-code"), "aiohttp")
+    old = public_interface(Path("../aiohttp-receipts-old-code"), "aiohttp")
     new = public_interface(Path("."), "aiohttp")
     compare(old, new) -> {"added": [], "removed": [], "reshaped": []}
 """

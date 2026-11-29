@@ -129,7 +129,7 @@ jobs:
         run: |
           real=""
           if [ "$RECEIPTS_AI" = "on" ]; then real="--real-calls"; fi
-          receipts think --run-dir receipts-run --record record --old-code .receipts-old-code \
+          receipts think --run-dir receipts-run --record record \
             --event "$GITHUB_EVENT_PATH" --repo "$GITHUB_REPOSITORY" --out receipts-think \
             --spend-file memory/spend.json $real
 

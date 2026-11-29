@@ -352,3 +352,31 @@ def test_the_days_ai_spend_is_added_up_once_per_commit_and_old_days_dropped():
     )  # the same commit posted again: not counted twice
     assert spent_today(spend, "2026-11-29") == 1.75
     assert "2026-10-01" not in spend  # older than 30 days
+
+
+def test_an_old_code_worktree_at_another_commit_is_replaced_not_reused(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    from receipts.cli import _old_worktree
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}  # fmt: skip
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                              env=env).stdout.strip()  # fmt: skip
+
+    git("init", "-q", "-b", "main")
+    shas = []
+    for text in ("one\n", "two\n"):
+        (repo / "a.txt").write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", text.strip())
+        shas.append(git("rev-parse", "HEAD"))
+    monkeypatch.chdir(repo)
+    place = tmp_path / "old"
+    assert _old_worktree(shas[0], place) and (place / "a.txt").read_text() == "one\n"
+    assert _old_worktree(shas[1], place) and (place / "a.txt").read_text() == "two\n"  # not the first one

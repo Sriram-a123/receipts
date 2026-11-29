@@ -27,7 +27,7 @@ WHAT this file does
         the verdict; writes receipts-out/investigation.json. The old code is set
         up only when something failed.
 
-    receipts think --run-dir receipts-run --record record --old-code .receipts-old-code \
+    receipts think --run-dir receipts-run --record record \
         --event "$GITHUB_EVENT_PATH" --repo o/r --out receipts-think [--real-calls]
         (the AI job: steps 5.4, 7 and 8) runs the LangGraph flow and writes
         think.json. Without --real-calls no model is ever called, and every AI
@@ -286,10 +286,26 @@ def _choose(args: argparse.Namespace) -> int:
     return 0
 
 
+def old_code_dir(new_dir: Path) -> Path:
+    """Where the old code goes: NEXT TO the checkout, never inside it, so the new code's tests (whose box sees
+    the whole checkout) can never change the old code that their verdicts are compared with."""
+    new_dir = new_dir.resolve()
+    return new_dir.parent / f"{new_dir.name}-receipts-old-code"
+
+
 def _old_worktree(base: str, base_dir: Path) -> bool:
-    """Check out the old code next to the new code (a git worktree, with its submodules); no install."""
+    """Check out the old code at `base` (a git worktree, with its submodules); no install.
+
+    A worktree already there is reused only when it holds that very commit; otherwise it is replaced.
+    """
     if (base_dir / ".git").exists():
-        return True
+        head = subprocess.run(["git", "-C", str(base_dir), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=False).stdout.strip()  # fmt: skip
+        if head and head == _commit_of(base):
+            return True
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(base_dir)], capture_output=True, check=False
+        )
     steps = [
         ["git", "worktree", "add", "--force", "--detach", str(base_dir), base],
         ["git", "-C", str(base_dir), "submodule", "update", "--init", "--depth", "1"],
@@ -360,7 +376,7 @@ def _investigate(args: argparse.Namespace) -> int:
     (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
     run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
 
-    base_dir = new_dir / ".receipts-old-code"
+    base_dir = old_code_dir(new_dir)
     run_old = None
     if _prepare_old_code(choice["base"], base_dir, settings):
         (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
@@ -753,7 +769,7 @@ def _measure(args: argparse.Namespace) -> int:
     own_ids = own_test_ids(choice["changed_files"], read_source)
 
     def run_on_old(ids: list[str]) -> dict[str, str | None]:
-        base_dir = workdir / ".receipts-old-code"
+        base_dir = old_code_dir(workdir)
         if not _prepare_old_code(choice["base"], base_dir, settings):
             return {test: "the old code could not be set up" for test in ids}
         # The new test files are put into the old code for this run only, then the old files come back.
@@ -815,7 +831,7 @@ def _misses(args: argparse.Namespace) -> int:
     new_dir = Path.cwd()
     (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
     run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
-    base_dir = new_dir / ".receipts-old-code"
+    base_dir = old_code_dir(new_dir)
     run_old = None
     needs_old = any(f for f in full_failures)
     if needs_old and _prepare_old_code(choice["base"], base_dir, settings):
@@ -1026,7 +1042,7 @@ def _think(args: argparse.Namespace) -> int:
     choice = read_json(args.run_dir / "choice.json", None)
     if not isinstance(choice, dict) or "base" not in choice:
         return stop("the run job's files could not be read")
-    old_dir = args.old_code.resolve()
+    old_dir = (args.old_code or old_code_dir(Path.cwd())).resolve()
     if not _old_worktree(choice["base"], old_dir):
         return stop("the main code the pull request starts from could not be checked out")
     settings_file = old_dir / ".github" / "receipts.toml"
@@ -1272,7 +1288,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     think.add_argument("--record", type=Path, help="step 1's record folder (the test map)")
     think.add_argument(
-        "--old-code", type=Path, default=Path(".receipts-old-code"), help="where the main code goes"
+        "--old-code", type=Path, default=None, help="where the main code goes (default: next to the checkout)"
     )
     think.add_argument("--event", type=Path, required=True, help="the pull request event (GITHUB_EVENT_PATH)")
     think.add_argument("--repo", default="", help="owner/name, to read the linked issue")

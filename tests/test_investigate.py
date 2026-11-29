@@ -165,3 +165,18 @@ def test_a_test_that_fails_after_the_same_earlier_tests_on_both_codes_was_alread
         replay_old=lambda tests: True,
     )
     assert result["verdict"] == ALREADY_FAILING and not result["turns_mark_red"]
+
+
+def test_a_report_left_by_an_earlier_step_is_never_read_as_a_new_runs(tmp_path):
+    # The rerun counter starts again in every step; when the box then produces no report, the earlier step's
+    # report of the same name must not be read as this run's result.
+    import shutil
+
+    from receipts.investigate import NO_REPORT, box_runner
+
+    reports = tmp_path / "reruns"
+    reports.mkdir()
+    shutil.copyfile(FIXTURES / "junit.xml", reports / "rerun-1.xml")  # a real report, from an earlier step
+    run = box_runner(["true"], tmp_path, reports)  # a "box" that ends at once and writes nothing
+    passed, text = run("tests/test_web_response.py::test_last_modified_timestamp")
+    assert passed is False and text.startswith(NO_REPORT)
