@@ -146,3 +146,22 @@ def test_changed_lines_are_found_whether_coverage_kept_absolute_or_relative_path
         assert runners_by_line(tmp_path / f".coverage-{name}", {"pkg/a.py": [1]}, tmp_path)["pkg/a.py"][
             1
         ] == {"tests/test_a.py::test_x"}, name
+
+
+def test_a_test_that_fails_after_the_same_earlier_tests_on_both_codes_was_already_failing():
+    # It passes alone, so the order is replayed: it fails after the tests before it in its lane, on the new
+    # code AND on the old code, every time. That is row 4 of the table, not a flaky test.
+    from receipts.verdicts import ALREADY_FAILING
+
+    order = {"gw0": ["tests/test_a.py::test_leaves_a_file", "tests/test_a.py::test_x"]}
+    [result] = investigate(
+        failures=[{"test": "tests/test_a.py::test_x", "text": "AssertionError", "collection": False}],
+        run_new=_always(True),
+        run_old=_always(True),
+        ran_changed_line={"tests/test_a.py::test_x"},
+        history=[],
+        order=order,
+        replay_new=lambda tests: True,
+        replay_old=lambda tests: True,
+    )
+    assert result["verdict"] == ALREADY_FAILING and not result["turns_mark_red"]

@@ -161,6 +161,12 @@ def investigate(
                     check = order_check(test, earlier_in_lane(order, test), replay_new, replay_old)
                     evidence.order_dependent = bool(check.get("order_dependent"))
                     evidence.order_not_checked = check["status"] == "not checked"
+                    in_order_new, in_order_old = (
+                        check.get("failed_in_order_new", []),
+                        check.get("failed_in_order_old", []),
+                    )
+                    evidence.order_fails_on_both = bool(in_order_new and all(in_order_new) and in_order_old
+                                                        and all(in_order_old))  # fmt: skip
                     order_checks[test] = check
                 if run_old is not None:
                     old_runs = [run_old(test) for _ in range(OLD_RUNS)]

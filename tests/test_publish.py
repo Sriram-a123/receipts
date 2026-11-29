@@ -304,3 +304,15 @@ def test_files_changed_on_the_main_code_since_the_map_are_named_and_not_put_on_t
     body = render(load_run(run_dir), _context())
     assert ("1 file(s) changed on the main code since then count as changed too, and their tests ran:"
             " `aiohttp/helpers.py`. This pull request is not judged on them.") in body  # fmt: skip
+
+
+def test_an_order_failure_seen_on_both_codes_is_explained_in_the_comment(tmp_path):
+    check = {"status": "checked", "earlier": 2, "failed_in_order_new": [True] * 3, "failed_in_order_old": [True] * 3,
+             "order_dependent": False}  # fmt: skip
+    already = {"test": "tests/test_x.py::test_y", "verdict": "already failing", "failure": "boom",
+               "evidence": {"new_reruns_passed": [True] * 3, "order_check": check}}  # fmt: skip
+    body = render(load_run(_run_dir(tmp_path, BROKEN, [_caused(), already])), _context())
+    assert (
+        "fails after the tests that ran before it in its lane, on the new code and on the old code alike"
+        in body
+    )

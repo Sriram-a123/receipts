@@ -484,6 +484,13 @@ def _failure_extras(failure: dict[str, Any], run: Any) -> list[str]:
     elif check and check.get("order_dependent"):
         extras.append("passes alone, but fails after the tests that ran before it in its lane (3 of 3), and that"
                       " order passes on the old code (3 of 3)")  # fmt: skip
+    elif (
+        check
+        and all(check.get("failed_in_order_new") or [False])
+        and all(check.get("failed_in_order_old") or [False])
+    ):
+        extras.append("passes alone, but fails after the tests that ran before it in its lane, on the new code and"
+                      " on the old code alike (3 of 3 each)")  # fmt: skip
     if failure.get("polluter"):
         extras.append(f"the earlier test that leaves something behind: {code(failure['polluter'], 160)}")
     edit = failure.get("exact_edit") or {}

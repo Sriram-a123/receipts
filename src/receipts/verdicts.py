@@ -103,6 +103,7 @@ class Evidence:
         False  # the order check: fails in the replayed order 3/3, passes so on the old code 3/3
     )
     order_not_checked: bool = False  # the order check was needed but hit its limit (page 02: "undetermined")
+    order_fails_on_both: bool = False  # the replayed order fails 3 of 3 on the new code AND 3 of 3 on the old
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,10 @@ def give_verdict(evidence: Evidence) -> Verdict:
         # with different errors stays "already failing", as the table's order says.
         same_problem = e.environment_new is not None and e.environment_old == e.environment_new
         return _verdict(ENVIRONMENT if same_problem else ALREADY_FAILING)
+    if e.order_fails_on_both:
+        # Row 4 for a test that passes alone: in the order step 4 ran it, it fails on the new code AND on the old
+        # code, every time. It was already failing that way before this change; it is not flaky.
+        return _verdict(ALREADY_FAILING)
     if e.environment_new and e.environment_old == e.environment_new:
         return _verdict(ENVIRONMENT)
     if any(e.new_reruns_passed):

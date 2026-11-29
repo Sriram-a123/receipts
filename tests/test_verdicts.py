@@ -38,6 +38,8 @@ PASS3 = [True, True, True]
     [
         (Evidence(cannot_start_new=True, starts_on_old=True), CAUSED_CANNOT_START),
         (Evidence(new_reruns_passed=PASS3, order_dependent=True), CAUSED_TEST_ORDER),
+        # Passes alone; in step 4's order it fails on the new code and on the old code, 3 of 3 each: row 4.
+        (Evidence(new_reruns_passed=PASS3, ran_changed_line=True, order_fails_on_both=True), ALREADY_FAILING),
         (Evidence(new_reruns_passed=FAIL3, old_runs_passed=[True, True]), CAUSED),
         (Evidence(new_reruns_passed=FAIL3, old_runs_passed=[False, False]), ALREADY_FAILING),
         (
