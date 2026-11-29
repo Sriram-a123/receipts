@@ -173,8 +173,9 @@ def read_junit(junit_file: Path) -> dict[str, str]:
 def read_durations(junit_file: Path) -> dict[str, float]:
     """Each test's time in seconds, as pytest wrote it into the JUnit file (page 02, 1.3: how long each took).
 
-    Parametrised variants are added up under their test's name, the way step 6
-    names the tests it runs.
+    Each test under its full name, parameters included, the way coverage names
+    the tests that ran a line (step 6 looks the times up by those names); a name
+    that appears twice has its times added up.
     """
     durations: dict[str, float] = {}
     for testcase in ElementTree.parse(junit_file).iter("testcase"):

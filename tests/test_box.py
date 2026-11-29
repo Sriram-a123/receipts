@@ -18,6 +18,8 @@ WHAT is tested, and WHY
 
 from __future__ import annotations
 
+import shlex
+
 import pytest
 
 from receipts.box import Layout, freeze_command, install_command, pytest_command
@@ -101,7 +103,7 @@ def test_pytest_arguments_reach_pytest_as_given():
     command = pytest_command(box, ["--junitxml=junit.xml", "tests/test_web_response.py"], layout=LAYOUT)
     script = command[-1]
     assert script == (
-        ". .venv/bin/activate && pytest -m 'not dev_mode and not autobahn' "
+        ". .venv/bin/activate && pytest -m 'not dev_mode and not autobahn' -o junit_family=xunit1 "
         "--junitxml=junit.xml tests/test_web_response.py"
     )
 
@@ -268,3 +270,25 @@ def test_the_old_code_lives_next_to_the_checkout_never_inside_it(tmp_path):
     checkout.mkdir()
     place = old_code_dir(checkout)
     assert place == tmp_path / "copy-receipts-old-code" and checkout not in place.parents
+
+
+def test_the_report_is_always_in_the_form_that_names_each_tests_file(tmp_path):
+    # pytest's default report form since version 6 ("xunit2") leaves out each test's file, and Receipts' own
+    # project does not set the older form, so every box run asks for it, after the project's own arguments.
+    import subprocess
+    import sys
+
+    from receipts.record import read_junit
+
+    command = pytest_command(parse_settings(AIOHTTP_SETTINGS).box, ["--junitxml=r.xml"], layout=LAYOUT)
+    words = shlex.split(command[-1].split("&& ", 1)[1])
+    assert words[words.index("-o") + 1] == "junit_family=xunit1" and words.index("-o") > words.index("-m")
+    (tmp_path / "test_x.py").write_text("def test_a():\n    assert 1 == 2\n")
+    for family, expected in (
+        ([], {"::test_a": "failed"}),
+        (["-o", "junit_family=xunit1"], {"test_x.py::test_a": "failed"}),
+    ):
+        subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *family,
+                        f"--junitxml={tmp_path / 'r.xml'}", "test_x.py"], cwd=tmp_path, capture_output=True,
+                       check=False)  # fmt: skip
+        assert read_junit(tmp_path / "r.xml") == expected  # without the option, the name is broken
