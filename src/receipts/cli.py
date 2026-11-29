@@ -81,7 +81,15 @@ import sys
 from pathlib import Path
 
 from receipts.ai.model import ModelError
-from receipts.box import Layout, freeze_command, install_command, pytest_command, python_command, run_box
+from receipts.box import (
+    Layout,
+    freeze_command,
+    install_command,
+    pytest_command,
+    python_command,
+    run_box,
+    single_run_args,
+)
 from receipts.changes import find_changes
 from receipts.choose import Choice, choose_tests
 from receipts.investigate import (
@@ -666,8 +674,8 @@ def _measure(args: argparse.Namespace) -> int:
             (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
             report = base_dir / ".receipts-reruns" / "own-tests-old.xml"
             subprocess.run(
-                [*box_cli, "pytest", "--time-limit", str(time_limit(ids, durations)), "--", "--no-cov", "-n",
-                 "0", "-p", "no:cacheprovider", f"--junitxml={report}", *ids],
+                [*box_cli, "pytest", "--time-limit", str(time_limit(ids, durations)), "--",
+                 *single_run_args(base_dir), "-p", "no:cacheprovider", f"--junitxml={report}", *ids],
                 cwd=base_dir, check=False, capture_output=True, text=True,
             )  # fmt: skip
             return _results_by_test(report, ids)

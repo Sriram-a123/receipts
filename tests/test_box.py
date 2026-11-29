@@ -220,3 +220,17 @@ def test_memory_limit_is_three_quarters_of_the_machine(tmp_path):
     meminfo.write_text("MemTotal:       16374836 kB\nMemFree:  1 kB\n")  # a GitHub Linux runner's 16 GB
     assert memory_limit(meminfo) == int(16374836 * 1024 * 0.75)
     assert memory_limit(tmp_path / "missing") is None
+
+
+def test_rerun_options_only_for_the_add_ons_installed(tmp_path):
+    """pytest refuses an option no installed add-on knows: '-n 0' needs pytest-xdist, '--no-cov' pytest-cov."""
+    from receipts.box import single_run_args
+
+    site = tmp_path / ".venv" / "lib" / "python3.13" / "site-packages"
+    site.mkdir(parents=True)
+    assert single_run_args(tmp_path) == []  # a project with neither (Receipts' own)
+    (site / "pytest_cov").mkdir()
+    assert single_run_args(tmp_path) == ["--no-cov"]
+    assert single_run_args(tmp_path, keep_coverage=True) == []
+    (site / "xdist").mkdir()
+    assert single_run_args(tmp_path) == ["--no-cov", "-n", "0"]  # aiohttp's

@@ -1,0 +1,116 @@
+# Receipts checking its own pull requests (page 02: "Receipts running on its own pull requests").
+# Receipts step 1 (and step 10): record the main code after every merge.
+#
+# WHAT this does
+#   After every push to main, runs ALL tests once inside Receipts' sealed box,
+#   with coverage recorded per test, then builds Receipts' memory with
+#   `receipts record`:
+#     record/test-map.json.gz  which tests run which function
+#     record/history.json      the last 50 full runs (only non-passing tests stored)
+#     record/packages.txt      the packages installed for this run
+#   The record is saved in GitHub's cache under the commit's id, where every
+#   pull request's run can find the record of the commit it starts from. It is
+#   also kept as this run's artifact, so anyone can download and inspect it.
+#
+# WHY it exists
+#   Step 3 chooses a pull request's tests by looking its changed functions up
+#   in the test map; step 5 asks the history whether a failing test has failed
+#   before. After a merge this same run is step 10: a test that fails here but
+#   was not chosen for that pull request is a miss.
+#
+# WHY this particular way
+#   - A test failing on main is information, not a reason to stop: the history
+#     must record it. So the test step records the exit code and carries on;
+#     the record step still fails if pytest left no report at all.
+#   - The previous record is restored first, so the history grows run by run.
+#   - Receipts itself is installed from an exact commit of its repository, and
+#     every action is pinned to an exact commit, so nothing changes silently.
+#   - The job can only read this repository; the checkout keeps no token; the
+#     box gets no secrets and no network while tests run (see receipts.box).
+#   - One record at a time ("concurrency"), so two merges close together cannot
+#     both build on the same previous history.
+
+name: receipts-record
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # to read the merged pull request's Receipts run (step 10's record of misses)
+
+concurrency:
+  group: receipts-record
+  cancel-in-progress: false
+
+env:
+  RECEIPTS_SOURCE: git+https://github.com/Sriram-a123/receipts@eec6e1d553e5e0323a5cc1e524ad4718b2deb8b1
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the code, keeping no GitHub token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Receipts at a pinned commit
+        run: uv tool install "$RECEIPTS_SOURCE"
+
+      - name: Install the test packages in the box (network on, no secrets)
+        run: receipts box install
+
+      - name: Run every test in the box (network off), recording coverage per test
+        id: tests
+        run: |
+          set +e
+          start=$(date +%s)
+          receipts box pytest -- --junitxml=junit.xml
+          echo "exit_code=$?" | tee -a "$GITHUB_OUTPUT"
+          echo "seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_OUTPUT"
+
+      - name: List the installed packages
+        run: receipts box freeze --out packages.txt
+
+      - name: Restore the previous record
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: record
+          key: receipts-record-${{ github.sha }}
+          restore-keys: receipts-record-
+
+      - name: Build the record (test map, history, packages, record of misses)
+        run: |
+          receipts record --coverage .coverage --junit junit.xml --root . --commit "$GITHUB_SHA" \
+            --seconds "${{ steps.tests.outputs.seconds }}" \
+            --history-in record/history.json --packages packages.txt --out record-new
+          receipts ledger --previous record --out record-new --junit junit.xml \
+            --commit "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --checkout .
+          rm -rf record && mv record-new record
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Save the record for pull requests to use
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: record
+          key: receipts-record-${{ github.sha }}
+
+      - name: Keep the record and the raw run as this run's artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-record
+          path: |
+            record/
+            junit.xml
+          if-no-files-found: warn

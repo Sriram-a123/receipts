@@ -1,0 +1,133 @@
+# Receipts checking its own pull requests (page 02: "Receipts running on its own pull requests").
+# Receipts' AI job: steps 5.4, 7 and 8, after the checks without AI (receipts-pr.yml) have finished.
+#
+# SWITCHED OFF unless the repository variable RECEIPTS_AI is set:
+#   "dry"  runs the whole job with no AI call at all (every AI step says "not run");
+#   "on"   allows real calls, with the CLAUDE_CODE_OAUTH_TOKEN secret.
+#
+# WHAT this does
+#   1. Waits until this commit's receipts-pr run has finished, and downloads its files.
+#   2. Reuses an earlier push's AI results when the code and the pull request's text are
+#      the same (the fingerprint of receipts-pr.yml, plus the title and the text).
+#   3. `receipts think`: the AI steps, run by the LangGraph flow. The settings and the
+#      note tool are read from the main code, never from the pull request.
+#   4. Keeps think.json as the artifact "receipts-think"; when this workflow ends, the
+#      publisher posts the full comment, adding the AI's parts to the checks' comment.
+#
+# WHY this particular way
+#   - Only for authors who can already write to the repository, and never for a pull
+#     request from a fork (page 02, first version).
+#   - The secret is given to the one step that needs it; the pull request's code still
+#     runs only inside the box, which never receives it; this job can only read on GitHub.
+#   - A separate workflow, so the checks' comment and mark never wait for the AI.
+
+name: receipts-ai
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read # to find this commit's receipts-pr run and download its files
+  issues: read # the linked issue, as material for the release note
+  pull-requests: read
+
+concurrency:
+  group: receipts-ai-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RECEIPTS_SOURCE: git+https://github.com/Sriram-a123/receipts@eec6e1d553e5e0323a5cc1e524ad4718b2deb8b1
+
+jobs:
+  think:
+    if: >-
+      (vars.RECEIPTS_AI == 'dry' || vars.RECEIPTS_AI == 'on') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out the pull request with full history, keeping no token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Receipts at a pinned commit (with the AI and step 6 parts)
+        run: uv tool install "receipts[ai,measure] @ $RECEIPTS_SOURCE"
+
+      - name: Wait for this commit's checks without AI, and download their files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          receipts fetch --repo "$GITHUB_REPOSITORY" --head-sha "$HEAD_SHA" --out fetched \
+            --wait-for receipts-pr --minutes 70
+          mv fetched/receipts-run receipts-run
+
+      - name: Restore the newest record of the main code (the test map, for step 7)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: record
+          key: receipts-record-${{ github.event.pull_request.base.sha }}
+          restore-keys: receipts-record-
+
+      - name: The fingerprint of the code and of the pull request's text
+        id: print
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          code=$(receipts fingerprint --record record --salt "$RECEIPTS_SOURCE")
+          text=$(printf '%s\n%s' "$TITLE" "$BODY" | sha256sum | cut -c1-16)
+          echo "fingerprint=$code-$text-${{ vars.RECEIPTS_AI }}" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse an earlier push's AI results with the same code and text, if there is one
+        id: reuse
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: receipts-think
+          key: receipts-think-${{ steps.print.outputs.fingerprint }}
+
+      - name: Restore the day's AI spend (kept by the publisher; this job only reads it)
+        if: steps.reuse.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: memory
+          key: receipts-memory-${{ github.run_id }}
+          restore-keys: receipts-memory-
+
+      - name: The AI steps (5.4, 7 and 8), run by the flow
+        if: steps.reuse.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPTS_AI: ${{ vars.RECEIPTS_AI }}
+          # Only when real calls are switched on; the box never receives it.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.RECEIPTS_AI == 'on' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          real=""
+          if [ "$RECEIPTS_AI" = "on" ]; then real="--real-calls"; fi
+          receipts think --run-dir receipts-run --record record --old-code .receipts-old-code \
+            --event "$GITHUB_EVENT_PATH" --repo "$GITHUB_REPOSITORY" --out receipts-think \
+            --spend-file memory/spend.json $real
+
+      - name: Keep these AI results for a later push with the same code and text
+        if: steps.reuse.outputs.cache-hit != 'true' && hashFiles('receipts-think/think.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: receipts-think
+          key: receipts-think-${{ steps.print.outputs.fingerprint }}
+
+      - name: Keep the AI job's result for the publisher
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-think
+          path: receipts-think/
+          if-no-files-found: warn

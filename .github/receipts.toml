@@ -1,0 +1,19 @@
+# Receipts' settings for its own repository: Receipts checks its own pull requests.
+# Proposed by `receipts setup` and corrected by hand where noted.
+
+package_prefix = "src/receipts/"
+always_run = []
+# A change here means every test runs: what the box's install reads, and the settings.
+run_everything = [".github/receipts.toml", "pyproject.toml", "uv.lock"]
+# A change here means no test runs: GitHub's automation, the licence and the top-level docs.
+no_tests_read = [".github/", "/*.md", "/*.rst", "/*.txt", "/LICENSE"]
+
+[box]
+# uv's official image with Python 3.13, the full one (tag python3.13-bookworm on 29 Nov 2026),
+# pinned by digest: Receipts' own tests need git, which the slim image does not have
+# (found with the image-digest workflow: git 2.39.5).
+image = "ghcr.io/astral-sh/uv@sha256:47965cdc9d53a515f68f78241161c901e70051ce428f12e791bd7fe19f6a631a"
+# Exactly what uv.lock pins, with every extra and group; then the add-on for per-test recording.
+install = ["uv sync --frozen --all-extras --all-groups", "uv pip install pytest-cov"]
+# Per-test recording, which step 1 needs (Receipts' own pytest settings do not switch it on).
+pytest_args = ["--cov=src/receipts", "--cov-context=test"]

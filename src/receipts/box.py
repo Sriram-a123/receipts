@@ -173,6 +173,23 @@ def freeze_command(box: BoxSettings, *, layout: Layout) -> list[str]:
     return [*_docker_run(box, layout, network=False), box.image, "bash", "-c", script]
 
 
+def single_run_args(workdir: Path, *, keep_coverage: bool = False) -> list[str]:
+    """pytest options for one small run (a rerun, a planted bug, a written test): one process, no coverage.
+
+    The options belong to two pytest add-ons, so they are passed only when that
+    add-on is installed in the box's .venv (pytest refuses an option nobody
+    knows): pytest-xdist's "-n 0" (one process, in order) and pytest-cov's
+    "--no-cov" (no recording). Read from the installed packages themselves.
+    """
+    packages = [path.name for path in (workdir / ".venv").glob("lib/python*/site-packages/*")]
+    words = []
+    if "pytest_cov" in packages and not keep_coverage:
+        words.append("--no-cov")
+    if "xdist" in packages:
+        words += ["-n", "0"]
+    return words
+
+
 def run_box(command: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
     """Run one container command; its exit code is returned to the caller unchanged."""
     return subprocess.run(command, check=False, text=True, capture_output=capture)

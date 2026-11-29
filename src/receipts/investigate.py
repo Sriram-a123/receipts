@@ -24,8 +24,9 @@ WHY it exists
 WHY this particular way
     - Every rerun starts a new container with `--network none`: a fresh process
       and nothing shared, as page 02 requires.
-    - Reruns switch off coverage and parallel workers (`--no-cov`, `-n 0`): one
-      test needs neither, and both slow the start.
+    - Reruns switch off coverage and parallel workers (`--no-cov`, `-n 0`, each
+      only when its pytest add-on is installed: receipts.box.single_run_args):
+      one test needs neither, and both slow the start.
     - The old code is checked out next to the new code as a git worktree and
       gets its own installed packages, so "fails on the old code too" really
       means the old code with the old packages.
@@ -51,7 +52,7 @@ from xml.etree import ElementTree
 
 from coverage import CoverageData
 
-from receipts.box import TIMED_OUT_EXIT
+from receipts.box import TIMED_OUT_EXIT, single_run_args
 from receipts.measure import NO_REPORT
 from receipts.order import Replay, earlier_in_lane, order_check
 from receipts.record import context_to_node_id, node_id, relative_measured
@@ -217,7 +218,7 @@ def box_runner(box_cli: list[str], workdir: Path, report_dir: Path) -> RunOne:
         counter["n"] += 1
         report = report_dir / f"rerun-{counter['n']}.xml"
         done = subprocess.run(
-            [*box_cli, "pytest", "--", "--no-cov", "-n", "0", "-p", "no:cacheprovider",
+            [*box_cli, "pytest", "--", *single_run_args(workdir), "-p", "no:cacheprovider",
              f"--junitxml={report}", test],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
@@ -241,7 +242,7 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path):
         report = report_dir / f"group-{counter['n']}.xml"
         started = time.monotonic()
         done = subprocess.run(
-            [*box_cli, "pytest", "--time-limit", str(time_limit), "--", "--no-cov", "-n", "0",
+            [*box_cli, "pytest", "--time-limit", str(time_limit), "--", *single_run_args(workdir),
              "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
@@ -274,7 +275,7 @@ def box_replay(box_cli: list[str], workdir: Path, report_dir: Path):
         report = report_dir / f"replay-{counter['n']}.xml"
         names.write_text("".join(f"{t}\n" for t in tests))
         subprocess.run(
-            [*box_cli, "pytest", "--time-limit", "600", "--", "--no-cov", "-n", "0", "-p", "no:cacheprovider",
+            [*box_cli, "pytest", "--time-limit", "600", "--", *single_run_args(workdir), "-p", "no:cacheprovider",
              f"--junitxml={report}", f"@{names}"],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip

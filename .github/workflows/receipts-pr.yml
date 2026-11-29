@@ -1,0 +1,165 @@
+# Receipts checking its own pull requests (page 02: "Receipts running on its own pull requests").
+# Receipts' checks without AI: steps 2 to 6 on every pull request (no AI, no secrets). The fast signal.
+#
+# WHAT this does
+#   1. Restores the newest record of the main code (step 1's test map and history).
+#   2. `receipts start`: whether Receipts runs on this pull request, by the project's
+#      [start] settings (a label, drafts, outside contributors, folders). If not, it
+#      says why and every later step is skipped.
+#   3. `receipts fingerprint`: if an earlier push had exactly the same code (only files
+#      no test reads changed), its results are reused instead of run again.
+#   4. `receipts choose`: what changed, and the tests to run with their reasons (2, 3).
+#   5. Runs the chosen tests in the sealed box (step 4), keeping the verbose log: the
+#      order the tests ran in, lane by lane, for step 5's order check.
+#   6. `receipts investigate`: the experiments and verdict for each failure (step 5).
+#   7. `receipts measure`: planted bugs in the changed lines (step 6).
+#   8. TRIAL PERIOD: every test runs as well, and `receipts misses` confirms each
+#      left-out test that failed as a miss, or not (step 10).
+#   9. Keeps everything as the artifact "receipts-run". When this workflow ends, the
+#      publisher posts the comment and the mark; the AI job (receipts-ai.yml) waits
+#      for this run and adds its parts later.
+#
+# WHY this particular way
+#   - This job runs the pull request's code, so it holds no secrets, its token can
+#     only read, the checkout keeps no token, and the pull request's code runs only
+#     inside the box (no network while tests run).
+#   - An error inside Receipts never fails the job where it can be avoided: a step
+#     that cannot finish leaves its part out, and the comment says so.
+#   - Receipts itself is installed from an exact commit; every action is pinned.
+
+name: receipts-pr
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: receipts-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true # a newer push replaces the older run
+
+env:
+  RECEIPTS_SOURCE: git+https://github.com/Sriram-a123/receipts@eec6e1d553e5e0323a5cc1e524ad4718b2deb8b1
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out the pull request with full history, keeping no token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Receipts at a pinned commit (with cosmic-ray for step 6); its own pull requests use a known version
+        run: uv tool install "receipts[measure] @ $RECEIPTS_SOURCE"
+
+      - name: Restore the newest record of the main code (step 1)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: record
+          key: receipts-record-${{ github.event.pull_request.base.sha }}
+          restore-keys: receipts-record-
+
+      - name: Does Receipts run on this pull request? (the project's [start] settings)
+        id: gate
+        run: receipts start --event "$GITHUB_EVENT_PATH" --out receipts-out --github-output "$GITHUB_OUTPUT"
+
+      - name: The fingerprint of everything that can change the results
+        id: print
+        if: steps.gate.outputs.run == 'true'
+        run: receipts fingerprint --record record --salt "$RECEIPTS_SOURCE" --github-output "$GITHUB_OUTPUT"
+
+      - name: Reuse the results of an earlier push with the same code, if there is one
+        id: reuse
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: receipts-out
+          key: receipts-result-${{ steps.print.outputs.fingerprint }}
+
+      - name: Find what changed and choose the tests (steps 2 and 3)
+        id: choose
+        if: steps.gate.outputs.run == 'true' && steps.reuse.outputs.cache-hit != 'true'
+        run: receipts choose --record record --head HEAD --out receipts-out
+
+      - name: Install the test packages in the box (network on, no secrets)
+        if: steps.choose.outcome == 'success'
+        run: receipts box install
+
+      - name: List the installed packages (compared with the record's in step 5)
+        if: steps.choose.outcome == 'success'
+        run: receipts box freeze --out receipts-out/packages.txt
+
+      - name: Run the chosen tests in the box (step 4, network off)
+        if: steps.choose.outcome == 'success'
+        run: |
+          set +e
+          start=$(date +%s)
+          # -v prints each test's result with its worker ("[gw3] PASSED ..."): the order of step 4.4,
+          # kept in chosen-log.txt for step 5's order check.
+          if [ -s receipts-out/pytest-args.txt ]; then
+            receipts box pytest -- -v --junitxml=receipts-out/chosen.xml @receipts-out/pytest-args.txt \
+              2>&1 | tee receipts-out/chosen-log.txt
+          else
+            receipts box pytest -- -v --junitxml=receipts-out/chosen.xml 2>&1 | tee receipts-out/chosen-log.txt
+          fi
+          echo "chosen_exit_code=${PIPESTATUS[0]}" >> receipts-out/timings.txt
+          echo "chosen_seconds=$(( $(date +%s) - start ))" >> receipts-out/timings.txt
+          if [ -f .coverage ]; then mv .coverage receipts-out/chosen.coverage; fi
+
+      - name: Investigate each failed test (step 5, no AI)
+        if: steps.choose.outcome == 'success'
+        run: receipts investigate --run-dir receipts-out --record record
+
+      - name: Measure how well the change is tested (step 6, planted bugs, no AI)
+        if: steps.choose.outcome == 'success'
+        # Files are changed one planted bug at a time and always put back; if one were somehow left in a
+        # file, git puts the file back. An error here never fails the job.
+        run: |
+          receipts measure --run-dir receipts-out || echo "step 6 could not finish; the comment will not grade"
+          if ! git diff --quiet; then echo "putting back files step 6 left changed"; git checkout -- .; fi
+
+      - name: Trial period, run every test as well, to find misses (network off)
+        if: steps.choose.outcome == 'success'
+        # When step 3 already chose every test, the chosen run WAS the full run: it is reused.
+        run: |
+          set +e
+          if grep -q '"everything": true' receipts-out/choice.json; then
+            cp receipts-out/chosen.xml receipts-out/full.xml
+            grep chosen_seconds receipts-out/timings.txt | sed 's/chosen_/full_/' >> receipts-out/timings.txt
+            echo "every test was chosen: the chosen run is the full run"
+            exit 0
+          fi
+          start=$(date +%s)
+          receipts box pytest -- --junitxml=receipts-out/full.xml
+          echo "full_exit_code=$?" >> receipts-out/timings.txt
+          echo "full_seconds=$(( $(date +%s) - start ))" >> receipts-out/timings.txt
+          rm -f .coverage
+
+      - name: Count misses (step 10, trial period)
+        if: steps.choose.outcome == 'success'
+        run: receipts misses --run-dir receipts-out
+
+      - name: Keep these results for a later push with the same code
+        if: steps.choose.outcome == 'success' && hashFiles('receipts-out/chosen.xml') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: receipts-out
+          key: receipts-result-${{ steps.print.outputs.fingerprint }}
+
+      - name: Keep the run's files for the AI job and the publisher
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-run
+          path: receipts-out/
+          include-hidden-files: true
+          if-no-files-found: warn

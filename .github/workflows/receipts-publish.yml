@@ -1,0 +1,109 @@
+# Receipts checking its own pull requests (page 02: "Receipts running on its own pull requests").
+# Receipts' publisher: step 9, post one comment on the pull request, and Receipts' mark.
+#
+# WHAT this does
+#   When the checks without AI (receipts-pr) or the AI job (receipts-ai) finish for a
+#   commit, `receipts publish --from-github` finds the newest finished run of BOTH for
+#   that exact commit, downloads their files as data, builds the comment, scans it for
+#   secrets, finds the one pull request it belongs to, and posts the comment or edits
+#   Receipts' earlier one. So the checks' comment and mark come first (the fast signal),
+#   and the AI's parts are added when that job ends; whichever finishes last posts
+#   everything there is, so the order does not matter.
+#
+# WHY a separate job, started by "workflow_run"
+#   It is the ONLY job that can write to a pull request, so it must never run the pull
+#   request's code. It does not check out the code at all: it installs Receipts from
+#   Receipts' own repository and reads the runs' files as data. A "workflow_run" job
+#   also gets a write token for pull requests that come from other people's copies.
+#
+# WHY this particular way
+#   - Values that a pull request controls (its branch name) never appear inside a shell
+#     line: they are passed as environment variables and quoted.
+#   - The runs and the pull request are found from GitHub's own record (the exact commit,
+#     branch and repository), never from a number inside the runs' files.
+#   - One publisher at a time per commit, so two posts never race.
+#   - The settings ("when the comment appears") and step 10's record of misses come
+#     from the main code, never from the pull request.
+#   - gitleaks, the secret scanner, is downloaded at an exact release and its checksum is
+#     checked; on a mismatch the job stops before anything is posted.
+#   - Permissions: read the code and other runs' files, write pull-request comments and
+#     Receipts' own mark. Nothing else.
+
+name: receipts-publish
+
+on:
+  workflow_run:
+    workflows: [receipts-pr, receipts-ai]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  checks: write # Receipts' own mark on the pull request (9.6)
+
+concurrency:
+  group: receipts-publish-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+env:
+  RECEIPTS_SOURCE: git+https://github.com/Sriram-a123/receipts@eec6e1d553e5e0323a5cc1e524ad4718b2deb8b1
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  publish:
+    # A receipts-ai run whose job was switched off ends "skipped": there is nothing new to post.
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Receipts at a pinned commit (the pull request's code is never checked out)
+        run: uv tool install "$RECEIPTS_SOURCE"
+
+      - name: Install gitleaks at a pinned release, checking its published checksum
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Restore the main code's record (step 10's record of misses, for the comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: record
+          key: receipts-record-${{ github.event.workflow_run.head_sha }}
+          restore-keys: receipts-record-
+
+      - name: Restore the failure memory and the day's AI spend (5.5; counts only, never a verdict)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: memory # the same folder as when saving: a cache's folder is part of its identity
+          key: receipts-memory-${{ github.run_id }}
+          restore-keys: receipts-memory-
+
+      - name: Find both runs for this commit, build the comment, scan it, and post it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+        run: |
+          receipts publish --from-github fetched --repo "$GITHUB_REPOSITORY" \
+            --head-sha "$HEAD_SHA" --head-branch "$HEAD_BRANCH" --head-owner "$HEAD_OWNER" \
+            --record record --summary "$GITHUB_STEP_SUMMARY" --memory-in memory --memory-out memory
+
+      - name: Save the failure memory for the next pull request
+        if: hashFiles('memory/memory.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: memory
+          key: receipts-memory-${{ github.run_id }}

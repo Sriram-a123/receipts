@@ -49,6 +49,7 @@ from receipts.ai.agent import Agent
 from receipts.ai.model import Model
 from receipts.ai.note import CHECK_SCHEMA
 from receipts.ai.workspace import Runner, Workspace, numbered_gaps
+from receipts.box import single_run_args
 from receipts.code_map import function_spans
 from receipts.gates import Candidate, behaviour_rows, both_fail, decide, patch_for
 from receipts.investigate import failures_from_report
@@ -427,9 +428,9 @@ class BoxCandidateRunner:
         self.counter += 1
         (workdir / self.scratch).mkdir(exist_ok=True)
         report = workdir / self.scratch / f"written-{self.counter}.xml"
-        words = ["--no-cov"] if not coverage else []
+        words = single_run_args(workdir, keep_coverage=coverage)
         done = subprocess.run(
-            [*self.box_cli, "pytest", "--time-limit", str(SECONDS_PER_BUG), "--", *words, "-n", "0",
+            [*self.box_cli, "pytest", "--time-limit", str(SECONDS_PER_BUG), "--", *words,
              "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
