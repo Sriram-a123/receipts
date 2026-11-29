@@ -124,13 +124,14 @@ def test_a_box_that_gives_no_report_is_the_environment_not_the_author():
     assert results[0]["verdict"] == "environment"
 
 
-def test_changed_lines_are_found_whether_coverage_kept_absolute_or_relative_paths(tmp_path):
+def test_changed_lines_are_found_whether_coverage_kept_absolute_or_relative_paths(tmp_path, monkeypatch):
     """Coverage records absolute paths unless a project asks for relative ones; both must give the same answer."""
     from coverage import CoverageData
 
     from receipts.investigate import tests_that_ran_lines
     from receipts.measure import runners_by_line
 
+    monkeypatch.chdir(tmp_path)  # the steps run from the project's folder
     (tmp_path / "pkg").mkdir()
     source = tmp_path / "pkg" / "a.py"
     source.write_text("x = 1\n")
@@ -139,7 +140,7 @@ def test_changed_lines_are_found_whether_coverage_kept_absolute_or_relative_path
         data.set_context("tests/test_a.py::test_x|run")
         data.add_lines({path: [1]})
         data.write()
-        assert tests_that_ran_lines(tmp_path / f".coverage-{name}", {"pkg/a.py": [1]}, tmp_path) == {
+        assert tests_that_ran_lines(tmp_path / f".coverage-{name}", {"pkg/a.py": [1]}) == {
             "tests/test_a.py::test_x"
         }, name
         assert runners_by_line(tmp_path / f".coverage-{name}", {"pkg/a.py": [1]}, tmp_path)["pkg/a.py"][
