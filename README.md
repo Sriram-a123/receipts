@@ -43,8 +43,8 @@ AI writes words and tests. Runs decide every verdict, and every AI sentence is c
   its `.git` folder, so nothing it writes can run later outside the box; the old code it is compared with
   lives outside the checkout, out of its reach.
 - The AI job holds the model credential outside the sealed box, and its agent has no shell. Two steps run
-  side by side, and each AI call holds its share of the budget before it starts, so the limits are never
-  passed.
+  side by side, and each AI call holds its share of the budget before it starts, so two calls can never
+  count on the same money; a call whose cost is unknown counts as all it held.
 - Only the posting job can write, and it never runs pull-request code.
 - Settings that decide whether Receipts runs, and how its comment appears, come from the main code, never
   from the pull request.
