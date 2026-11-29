@@ -53,14 +53,25 @@ from receipts.measure import CANNOT_LOAD, ERROR, NO_RESULT, OWN_CHECK, PASSES, o
 
 STABLE_RUNS = 5  # page 02, 7.3: passes in 5 fresh runs out of 5
 
-# Calls that make a test depend on waiting, the clock or chance (module.function, by the name as written).
-_WAITING = {"time.sleep", "sleep"}
-_CLOCK = {"time.time", "time.monotonic", "time.perf_counter", "datetime.now", "datetime.utcnow",
-          "datetime.datetime.now", "datetime.datetime.utcnow", "date.today", "datetime.date.today"}  # fmt: skip
-_CHANCE_MODULES = {"random", "secrets"}
-_CHANCE = {"uuid.uuid4", "os.urandom"}
-_CHECK_CALLS = {"pytest.raises", "pytest.warns", "pytest.deprecated_call", "raises", "warns"}
-_FAKES = {"patch", "patch.object", "mock.patch", "mock.patch.object", "unittest.mock.patch", "setattr"}
+# The Clean gate's three rules (page 02, 7.3: no waiting, no clock, no chance) are about Python's standard
+# library, a closed set: these are ITS functions for each, in full (Python 3.13's time, datetime, random,
+# secrets, uuid and os modules), named the way a test reaches them once its own imports are resolved
+# (`from time import monotonic` makes "monotonic" mean "time.monotonic"). Any function named "sleep", from any
+# library, is waiting (asyncio.sleep(0) only yields, and is allowed).
+_CLOCK = {f"time.{name}" for name in ("time", "time_ns", "monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns",
+          "process_time", "process_time_ns", "thread_time", "thread_time_ns", "localtime", "gmtime", "ctime",
+          "asctime", "strftime")} | {f"datetime.{kind}.{name}" for kind in ("datetime", "date")
+          for name in ("now", "today", "utcnow")}  # fmt: skip
+_CHANCE_MODULES = {"random", "secrets"}  # every function of these two is chance
+_CHANCE = {
+    "uuid.uuid1",
+    "uuid.uuid4",
+    "os.urandom",
+    "os.getrandom",
+}  # uuid3 and uuid5 are fixed by their input
+_CHECK_CALLS = {"pytest.raises", "pytest.warns", "pytest.deprecated_call"}  # pytest's own checks
+# Putting a fake in place of a function: unittest.mock's patch in its forms (more below, by their names).
+_FAKES = {"unittest.mock.patch", "unittest.mock.patch.object", "patch"}
 
 
 @dataclass(frozen=True)
@@ -108,26 +119,52 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
+def _imports(function: ast.AST) -> dict[str, str]:
+    """The test's own imports (they sit inside it): local name -> full name ("monotonic" -> "time.monotonic")."""
+    names: dict[str, str] = {}
+    for node in ast.walk(function):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                names[alias.asname or alias.name.split(".")[0]] = (
+                    alias.name if alias.asname else alias.name.split(".")[0]
+                )
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return names
+
+
+def _resolved(name: str, imports: dict[str, str]) -> str:
+    """A dotted name as the test wrote it, with its first part replaced by what the test imported under it."""
+    first, _, rest = name.partition(".")
+    full = imports.get(first, first)
+    return f"{full}.{rest}" if rest else full
+
+
 def clean_problems(candidate: Candidate, changed_functions: set[str]) -> list[str]:
     """The "Clean" gate: what is wrong with the test's code, read without running it."""
     function = parse_candidate(candidate.code)
+    imports = _imports(function)
     problems = []
     has_check = False
     for node in ast.walk(function):
         if isinstance(node, ast.Assert):
             has_check = True
         if isinstance(node, ast.Call):
-            name = _dotted(node.func)
+            name = _resolved(_dotted(node.func), imports)
             last = name.split(".")[-1]
             if name in _CHECK_CALLS or last.startswith("assert"):
                 has_check = True
-            if name in _WAITING or (name == "asyncio.sleep" and not _is_zero(node)):
+            if last == "sleep" and not (name == "asyncio.sleep" and _is_zero(node)):
                 problems.append(f"it waits ({name})")
-            if name in _CLOCK:
+            if name in _CLOCK or (
+                name.startswith(("datetime.", "date.")) and last in ("now", "today", "utcnow")
+            ):
                 problems.append(f"it reads the clock ({name})")
             if name.split(".")[0] in _CHANCE_MODULES or name in _CHANCE:
                 problems.append(f"it depends on chance ({name})")
-            if name in _FAKES or name.endswith(".setattr"):
+            # unittest.mock's patch and pytest-mock's mocker.patch; pytest's monkeypatch.setattr and Python's setattr.
+            if name in _FAKES or name.endswith((".patch", ".patch.object")) or last == "setattr":
                 target = " ".join(_literal_text(a) for a in node.args)
                 if any(function_name and function_name in target for function_name in changed_functions):
                     problems.append("it replaces the very code the change touched with a fake")

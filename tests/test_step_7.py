@@ -295,3 +295,27 @@ def test_the_projects_ai_line_goes_above_the_suggested_tests():
                       lambda path: EXISTING, disclosure="Written with the help of an AI model.")  # fmt: skip
     added = [line for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
     assert added[added.index("+# Written with the help of an AI model.") + 2] == "+def test_a():"
+
+
+@pytest.mark.parametrize(
+    ("code", "problem"),
+    [
+        # Names brought in by the test's own imports are resolved before the rules are read.
+        ("def test_w():\n    from time import monotonic\n    assert monotonic() > 0\n", "it reads the clock (time.monotonic)"),
+        ("def test_w():\n    import time\n    assert time.time_ns() > 0\n", "it reads the clock (time.time_ns)"),
+        ("def test_w():\n    from datetime import date\n    assert date.today()\n", "it reads the clock (datetime.date.today)"),
+        ("def test_w():\n    from random import choice\n    assert choice([1])\n", "it depends on chance (random.choice)"),
+        ("def test_w():\n    import uuid\n    assert uuid.uuid1()\n", "it depends on chance (uuid.uuid1)"),
+        ("async def test_w():\n    import trio\n    await trio.sleep(1)\n    assert 1\n", "it waits (trio.sleep)"),
+        ("def test_w():\n    from unittest.mock import patch as fake\n    with fake('pkg.core.parse'):\n        assert 1\n",
+         "it replaces the very code the change touched with a fake"),
+    ],
+)  # fmt: skip
+def test_the_clean_gate_reads_names_through_the_tests_own_imports(code, problem):
+    assert problem in clean_problems(_candidate("test_w", code), {"parse"})
+
+
+def test_the_clean_gate_allows_what_only_looks_alike():
+    fine = ("async def test_w():\n    import asyncio\n    import uuid\n    await asyncio.sleep(0)\n"
+            "    assert uuid.uuid5(uuid.NAMESPACE_DNS, 'x')\n")  # fmt: skip
+    assert clean_problems(_candidate("test_w", fine), {"parse"}) == []
