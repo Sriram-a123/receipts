@@ -589,7 +589,9 @@ def _publish(args: argparse.Namespace) -> int:
         spend_file = args.memory_in / "spend.json" if args.memory_in else None
         spend = json.loads(spend_file.read_text()) if spend_file and spend_file.exists() else {}
         cost = float((run.think or {}).get("cost_usd") or 0.0)
-        (args.memory_out / "spend.json").write_text(json.dumps(add_spend(spend, today, cost)) + "\n")
+        (args.memory_out / "spend.json").write_text(
+            json.dumps(add_spend(spend, today, cost, args.head_sha)) + "\n"
+        )
     mark(*mark_for(run))
     return 0
 

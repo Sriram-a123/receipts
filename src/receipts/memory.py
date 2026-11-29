@@ -64,14 +64,26 @@ def seen_elsewhere(memory: list[dict[str, Any]], signature: str, pull: int, day:
     return len(pulls)
 
 
-def spent_today(spend: dict[str, float], day: str) -> float:
+def spent_today(spend: dict[str, Any], day: str) -> float:
     """What the AI work of all pull requests has cost so far today (page 02: a limit for each day)."""
-    return float(spend.get(day, 0.0)) if isinstance(spend, dict) else 0.0
+    entries = spend.get(day, {}) if isinstance(spend, dict) else {}
+    return (
+        float(sum(v for v in entries.values() if isinstance(v, (int, float))))
+        if isinstance(entries, dict)
+        else 0.0
+    )
 
 
-def add_spend(spend: dict[str, float], day: str, amount: float) -> dict[str, float]:
-    """Add one pull request's AI cost to its day; days older than 30 are dropped."""
+def add_spend(spend: dict[str, Any], day: str, amount: float, key: str) -> dict[str, Any]:
+    """Record one commit's AI cost under its own key, so posting the same commit twice never counts it twice.
+
+    Days older than 30 are dropped.
+    """
     oldest = (date.fromisoformat(day) - timedelta(days=KEEP_DAYS)).isoformat()
-    kept = {d: float(v) for d, v in (spend or {}).items() if isinstance(d, str) and d >= oldest}
-    kept[day] = round(kept.get(day, 0.0) + max(0.0, float(amount or 0.0)), 4)
+    kept = {
+        d: dict(v)
+        for d, v in (spend or {}).items()
+        if isinstance(d, str) and d >= oldest and isinstance(v, dict)
+    }
+    kept.setdefault(day, {})[key] = round(max(0.0, float(amount or 0.0)), 4)
     return kept
