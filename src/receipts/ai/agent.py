@@ -67,7 +67,7 @@ def mcp_tools(workspace: Workspace) -> list[Any]:
 
     @tool(
         "read_file",
-        "Read a file of the project, with line numbers (at most 400 lines at a time).",
+        "Read a file of the project, with line numbers; give start and end to read part of a long file.",
         {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"},
                                           "end": {"type": "integer"}}, "required": ["path"]},
     )  # fmt: skip

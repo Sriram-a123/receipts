@@ -50,6 +50,7 @@ from receipts.ai.model import Model
 from receipts.ai.note import CHECK_SCHEMA
 from receipts.ai.workspace import Runner, Workspace, numbered_gaps
 from receipts.box import single_run_args
+from receipts.changes import folders_of_tests
 from receipts.code_map import function_spans
 from receipts.gates import Candidate, behaviour_rows, both_fail, decide, patch_for
 from receipts.investigate import failures_from_report
@@ -57,9 +58,9 @@ from receipts.measure import NO_REPORT, OWN_CHECK, SECONDS_PER_BUG, clear_byteco
 from receipts.record import context_to_node_id, relative_measured
 from receipts.verdicts import failure_signature
 
-MAX_CLAIMS = 5
-MAX_NEAREST_TESTS = 8
-MAX_TEST_LINES_SHOWN = 80
+# The material is bounded by what it is made of, not by numbers of Receipts' own: a pull request's or an issue's
+# text by GitHub (65,536 characters at most), the changed code by step 7's own condition (at most settings
+# [limits] size_for_writing changed lines), and the example tests by the change (one per changed function).
 
 CLAIMS_SCHEMA = {
     "type": "object",
@@ -111,10 +112,10 @@ def list_claims(model: Model, pull: dict[str, Any], issue: str, change: str) -> 
     """7.1: what the pull request says it does; each claim must quote a sentence that is really there."""
     text = "\n".join([str(pull.get("title") or ""), str(pull.get("body") or ""), issue])
     inferred = not text.strip()
-    material = {"pull_request.title": pull.get("title") or "", "pull_request.text": (pull.get("body") or "")[:6000],
-                "issue": issue[:6000]} if not inferred else {"change": change[:8000]}  # fmt: skip
+    material = {"pull_request.title": pull.get("title") or "", "pull_request.text": pull.get("body") or "",
+                "issue": issue} if not inferred else {"change": change}  # fmt: skip
     answer = model.ask(
-        "List what this pull request says it does: things that should now be true, at most five. For each, "
+        "List what this pull request says it does, as a short list: things that should now be true. For each, "
         "quote the one sentence it comes from, word for word."
         + (
             " There is no text: infer the claims from the change, and quote the changed line."
@@ -126,7 +127,7 @@ def list_claims(model: Model, pull: dict[str, Any], issue: str, change: str) -> 
     )
     source = _normal(change if inferred else text)
     claims = []
-    for item in answer.get("claims", [])[:MAX_CLAIMS]:
+    for item in answer.get("claims", []):
         sentence = str(item.get("sentence", ""))
         if sentence.strip() and _normal(sentence) in source:
             claims.append({"claim": str(item.get("claim", ""))[:300], "sentence": sentence[:300],
@@ -135,7 +136,7 @@ def list_claims(model: Model, pull: dict[str, Any], issue: str, change: str) -> 
 
 
 def _test_source(read_source: Callable[[str], str | None], test_id: str) -> str | None:
-    """The code of one test (by its pytest id, parameters dropped), cut to a size the prompt can carry."""
+    """The code of one test (by its pytest id, parameters dropped)."""
     path, _, qualified = test_id.split("[")[0].partition("::")
     source = read_source(path)
     if source is None:
@@ -144,7 +145,7 @@ def _test_source(read_source: Callable[[str], str | None], test_id: str) -> str 
     for span in function_spans(source):
         if span.name == wanted:
             lines = source.splitlines()[span.start - 1 : span.end]
-            return "\n".join(lines[:MAX_TEST_LINES_SHOWN])
+            return "\n".join(lines)
     return None
 
 
@@ -153,24 +154,32 @@ def nearest_tests(
     changed: list[dict[str, Any]],
     read_source: Callable[[str], str | None],
 ) -> list[dict[str, str]]:
-    """The existing tests of the changed functions, found through the test map (an exact lookup)."""
+    """The nearest existing test of each changed function, found through the test map (an exact lookup).
+
+    One per changed function, so the examples grow with the change and not with how many tests a busy function
+    happens to have: the nearest is a test whose name mentions the function, then the shortest name. A renamed
+    file is looked up under its old name, the one the map knows.
+    """
     if not test_map:
         return []
-    found: set[str] = set()
-    names: set[str] = set()
+    tests: list[dict[str, str]] = []
+    shown: set[str] = set()
     for item in changed:
-        for function in item.get("functions", []):
-            names.add(function.split(".")[-1].split("#")[0])
-            for index in test_map["functions"].get(f"{item['path']}::{function}", []):
-                found.add(test_map["tests"][index].split("[")[0])
-    ranked = sorted(found, key=lambda t: (not any(n in t for n in names), len(t), t))
-    tests = []
-    for test_id in ranked:
-        code = _test_source(read_source, test_id)
-        if code:
-            tests.append({"test": test_id, "code": code})
-        if len(tests) >= MAX_NEAREST_TESTS:
-            break
+        mapped = item.get("old_path") or item["path"]
+        for function in sorted(item.get("functions", [])):
+            name = function.split(".")[-1].split("#")[0]
+            ids = {
+                test_map["tests"][i].split("[")[0]
+                for i in test_map["functions"].get(f"{mapped}::{function}", [])
+            }
+            for test_id in sorted(ids, key=lambda t: (name not in t, len(t), t)):
+                if test_id in shown:
+                    break  # this function's nearest test is already among the examples
+                code = _test_source(read_source, test_id)
+                if code:
+                    tests.append({"test": test_id, "code": code})
+                    shown.add(test_id)
+                    break
     return tests
 
 
@@ -196,9 +205,7 @@ def shared_setup(
         lines = source.splitlines()
         for span in function_spans(source):
             if span.name in wanted:
-                fixtures.append(
-                    {"fixture": span.name, "code": "\n".join(lines[span.start - 1 : span.end][:40])}
-                )
+                fixtures.append({"fixture": span.name, "code": "\n".join(lines[span.start - 1 : span.end])})
     return fixtures
 
 
@@ -240,22 +247,24 @@ class TestWriting:
                 continue
             lines = (self._read(item["path"]) or "").splitlines()
             shown = [f"{n:>5}  {lines[n - 1]}" for n in item["added_lines"] if n <= len(lines)]
-            parts.append(f"{item['path']} (changed lines):\n" + "\n".join(shown[:200]))
+            parts.append(f"{item['path']} (changed lines):\n" + "\n".join(shown))
         return "\n\n".join(parts)
 
-    def _material(self, feedback: str = "") -> dict[str, Any]:
-        test_map = None
+    def _test_map(self) -> dict[str, Any] | None:
         if self.record_dir and (self.record_dir / "test-map.json.gz").exists():
             with gzip.open(self.record_dir / "test-map.json.gz", "rt") as handle:
-                test_map = json.load(handle)
+                return json.load(handle)
+        return None
+
+    def _material(self, feedback: str = "") -> dict[str, Any]:
         changed = self.evidence["choice"].get("changed_files", [])
-        nearest = nearest_tests(test_map, changed, self._read)
+        nearest = nearest_tests(self._test_map(), changed, self._read)
         material = {
             "change": self._change_text(),
             "gaps": self.workspace.list_gaps() if self.workspace else "",
             "pull_request.title": self.evidence["pull"]["title"],
-            "pull_request.text": self.evidence["pull"]["body"][:6000],
-            "issue": self.evidence["issue"][:6000],
+            "pull_request.text": self.evidence["pull"]["body"],
+            "issue": self.evidence["issue"],
             "existing_tests": nearest,
             "shared_setup": shared_setup(nearest, self._read),
         }
@@ -273,7 +282,8 @@ class TestWriting:
             if self.prepare is not None:
                 self.prepare()
             gaps = numbered_gaps(self.evidence["measure"]["gaps"], self.claims)
-            self.workspace = Workspace(root=self.new_dir, gaps=gaps, runner=self.runner)
+            self.workspace = Workspace(root=self.new_dir, gaps=gaps, runner=self.runner,
+                                       test_folders=folders_of_tests(self._test_map()))  # fmt: skip
             feedback = ""
         else:
             self.workspace.round += 1
@@ -295,7 +305,7 @@ class TestWriting:
             "change is intended, and quote the sentence that says so, word for word; quote nothing if it is not said.",
             {"rows": {str(n): row for n, row in enumerate(rows, start=1)},
              "pull_request.title": self.evidence["pull"]["title"],
-             "pull_request.text": self.evidence["pull"]["body"][:6000], "issue": self.evidence["issue"][:6000]},
+             "pull_request.text": self.evidence["pull"]["body"], "issue": self.evidence["issue"]},
             ROWS_SCHEMA,
         )  # fmt: skip
         marks = {int(m.get("row", 0)): m for m in answer.get("rows", [])}

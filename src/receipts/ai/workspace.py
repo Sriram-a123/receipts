@@ -56,10 +56,10 @@ from typing import Any
 from receipts.gates import Candidate, parse_candidate
 from receipts.measure import CANNOT_LOAD, OWN_CHECK, PASSES, outcome_of
 
-MAX_READ_LINES = 400
-MAX_SEARCH_HITS = 50
-MAX_CANDIDATES = 15
-MAX_TEST_LINES = 120
+# No size limits of Receipts' own on a tool's answer: Claude Code's documented limit for an MCP tool's answer
+# applies (it warns above 10,000 tokens and cuts above its maximum), and the agent can ask for part of a file.
+# The tests it may write: one per open gap at most (each test is written for a gap; page 02, 7.2), so the
+# gates' runs after it stops are bounded by step 6's own limits.
 
 
 def tracked_files(root: Path) -> frozenset[str]:
@@ -93,6 +93,7 @@ class Workspace:
     closed: dict[str, str] = field(default_factory=dict)  # gap id -> the test that closes it
     log: list[str] = field(default_factory=list)
     files: frozenset[str] | None = None  # the project's own files (git ls-files), read once when first needed
+    test_folders: frozenset[str] = frozenset({"tests"})  # where the project's tests live (from the test map)
 
     # ------------------------------------------------------------ reading
 
@@ -118,7 +119,7 @@ class Workspace:
             return f"no such file: {path}"
         lines = target.read_text(errors="replace").splitlines()
         start = max(1, start)
-        end = min(len(lines), end or len(lines), start + MAX_READ_LINES - 1)
+        end = min(len(lines), end or len(lines))
         body = "\n".join(f"{n:>5}  {lines[n - 1]}" for n in range(start, end + 1))
         more = f"\n(file has {len(lines)} lines; read more with start={end + 1})" if end < len(lines) else ""
         return body + more
@@ -135,9 +136,7 @@ class Workspace:
                 continue
             for number, line in enumerate(file.read_text(errors="replace").splitlines(), start=1):
                 if text in line:
-                    hits.append(f"{name}:{number}: {line.strip()[:200]}")
-                    if len(hits) >= MAX_SEARCH_HITS:
-                        return "\n".join(hits) + f"\n(stopped at {MAX_SEARCH_HITS} hits)"
+                    hits.append(f"{name}:{number}: {line.strip()}")
         return "\n".join(hits) or "no match"
 
     def list_gaps(self) -> str:
@@ -153,20 +152,24 @@ class Workspace:
         """Add one test function to a copy of an existing test file. Never touches the original."""
         self.log.append(f"add_test {file}")
         source = self._inside(file)
-        name_ok = source.name.startswith("test_") and source.suffix == ".py"
-        if not (source.is_file() and name_ok and "tests" in source.relative_to(self.root.resolve()).parts):
-            return "refused: the file must be an existing test file (tests/.../test_*.py)"
+        relative = source.relative_to(self.root.resolve()).as_posix()
+        # An existing test file, by the same rule as step 2 (receipts.changes.file_kind): pytest's naming, in
+        # one of the folders where the project's tests live.
+        folder = relative.rsplit("/", 1)[0] if "/" in relative else "."
+        in_tests = any(folder == f or folder.startswith(f + "/") for f in self.test_folders)
+        name_ok = source.suffix == ".py" and (
+            source.name.startswith("test_") or source.name.endswith("_test.py")
+        )
+        if not (source.is_file() and name_ok and in_tests):
+            return "refused: the file must be an existing test file of the project (test_*.py in its tests' folders)"
         try:
             function = parse_candidate(code)
         except ValueError as error:
             return f"refused: {error}"
-        if len(code.splitlines()) > MAX_TEST_LINES:
-            return f"refused: a test may have at most {MAX_TEST_LINES} lines"
         if f"def {function.name}(" in source.read_text():
             return f"refused: {function.name} already exists in {file}; existing tests cannot be changed"
-        if function.name not in self.candidates and len(self.candidates) >= MAX_CANDIDATES:
-            return f"refused: at most {MAX_CANDIDATES} tests can be written"
-        relative = source.relative_to(self.root.resolve()).as_posix()
+        if function.name not in self.candidates and len(self.candidates) >= len(self.gaps):
+            return f"refused: one test per open gap at most ({len(self.gaps)} gaps)"
         self.candidates[function.name] = Candidate(
             name=function.name, source_file=relative, code=code.strip() + "\n",
             pins_down=pins_down.strip(), target=target, round=self.round,

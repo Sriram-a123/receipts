@@ -1026,7 +1026,17 @@ def _test_writing(args, settings_file: Path, settings, old_dir: Path, choice: di
     from receipts.ai.write_tests import BoxCandidateRunner, TestWriting
 
     new_dir = Path.cwd()
-    chosen = ["tests"] if choice.get("everything") else sorted(choice.get("targets", {}))
+    # "Together with the chosen tests": every test, when every test was chosen, named by the folders the
+    # project's tests live in (learned from the test map), never by a folder name assumed here.
+    test_map = None
+    if args.record and (args.record / "test-map.json.gz").exists():
+        with gzip.open(args.record / "test-map.json.gz", "rt") as handle:
+            test_map = json.load(handle)
+    from receipts.changes import folders_of_tests
+
+    chosen = (
+        sorted(folders_of_tests(test_map)) if choice.get("everything") else sorted(choice.get("targets", {}))
+    )
     runner = BoxCandidateRunner(
         box_cli=[*RECEIPTS, "box", "--settings", str(settings_file)],
         new_dir=new_dir,

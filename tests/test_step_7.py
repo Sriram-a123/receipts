@@ -319,3 +319,39 @@ def test_the_clean_gate_allows_what_only_looks_alike():
     fine = ("async def test_w():\n    import asyncio\n    import uuid\n    await asyncio.sleep(0)\n"
             "    assert uuid.uuid5(uuid.NAMESPACE_DNS, 'x')\n")  # fmt: skip
     assert clean_problems(_candidate("test_w", fine), {"parse"}) == []
+
+
+def test_a_project_whose_tests_live_in_another_folder_can_get_tests(tmp_path):
+    # The folder comes from the test map (receipts.changes.folders_of_tests), never assumed to be "tests".
+    root = _project(tmp_path)
+    (root / "tests").rename(root / "test")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+    ws = Workspace(
+        root=root, gaps=numbered_gaps(GAPS, []), runner=_runner({}), test_folders=frozenset({"test"})
+    )
+    assert ws.add_test("test/test_core.py", NONE_TEST, "It pins down None.", "g1").startswith("added")
+
+
+def test_one_written_test_per_open_gap_and_whole_files_can_be_read(tmp_path):
+    root = _project(tmp_path)
+    (root / "pkg" / "core.py").write_text(CORE + "".join(f"X{n} = {n}\n" for n in range(600)))
+    ws = Workspace(root=root, gaps=numbered_gaps(GAPS, []), runner=_runner({}))
+    assert ws.read_file("pkg/core.py").rstrip().endswith("X599 = 599")  # no cut at 400 lines of Receipts' own
+    assert ws.add_test("tests/test_core.py", NONE_TEST, "It pins down None.", "g1").startswith("added")
+    second = "def test_parse_more():\n    assert parse(' b ') == 'b'\n"
+    assert "one test per open gap" in ws.add_test("tests/test_core.py", second, "It pins down spaces.", "g1")
+
+
+def test_the_example_tests_are_one_per_changed_function_found_under_a_renamed_files_old_name():
+    from receipts.ai.write_tests import nearest_tests
+
+    test_map = {"tests": ["tests/test_core.py::test_parse_strips", "tests/test_core.py::test_parse",
+                          "tests/test_other.py::test_uses_parse_a_lot"],
+                "functions": {"pkg/old_core.py::parse": [0, 1, 2]}}  # fmt: skip
+    sources = {"tests/test_core.py": "def test_parse_strips():\n    assert 1\n\n\ndef test_parse():\n    assert 2\n",
+               "tests/test_other.py": "def test_uses_parse_a_lot():\n    assert 3\n"}  # fmt: skip
+    changed = [{"path": "pkg/core.py", "old_path": "pkg/old_core.py", "kind": "code", "functions": ["parse"]}]
+    found = nearest_tests(test_map, changed, sources.get)
+    assert [t["test"] for t in found] == [
+        "tests/test_core.py::test_parse"
+    ]  # the nearest: its name, then shortest
