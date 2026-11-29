@@ -180,3 +180,17 @@ def test_a_failed_box_is_never_counted_as_caught(tmp_path):
     )
     assert outcome_of("the box produced no report: docker failed") == "no result"
     assert outcome_of("no result") == "no result"
+
+
+def test_a_bug_that_can_no_longer_be_planted_is_not_counted_as_not_caught(tmp_path):
+    # The file changed after the plan (here: the line is gone), so cosmic-ray's edit cannot be made. Running
+    # the tests on the unchanged file would have reported a gap that does not exist.
+    from receipts.measure import NOT_PLANTED, PlantedBug, run_planted_bugs
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("x = 1\n")
+    bug = PlantedBug("pkg/a.py", 1, "core/ReplaceComparisonOperator_Eq_NotEq", 0, "if a == b:", "if a != b:")
+    calls = []
+    results = run_planted_bugs([bug], tmp_path, {"pkg/a.py": {1: {"tests/test_a.py::test_x"}}},
+                               lambda tests, limit: calls.append(tests) or {"failed": []})  # fmt: skip
+    assert results[0]["outcome"] == NOT_PLANTED and calls == []

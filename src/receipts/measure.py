@@ -75,6 +75,7 @@ TIMED_OUT = "timed out"  # counts as caught
 NOT_RUN_NO_TEST = "no test runs this line"
 NOT_RUN_LIMIT = "not run: time limit"
 BOX_ERROR = "not run: the box failed"  # never counted as caught or as not caught
+NOT_PLANTED = "not run: could not be planted"  # the file changed since the plan; never counted either way
 
 # How a single test ended (receipts.measure.outcome_of).
 PASSES = "passes"
@@ -302,8 +303,13 @@ def run_planted_bugs(
             file = workdir / bug.path
             original = file.read_text()
             mutated = planted_source(original, bug.operator, bug.occurrence)
+            if mutated is None or mutated == original:
+                # Running the tests on the unchanged file would report a bug "not caught" that was never there.
+                entry.update(outcome=NOT_PLANTED, caught_by=[])
+                results.append(entry)
+                continue
             try:
-                file.write_text(mutated or original)
+                file.write_text(mutated)
                 clear_bytecode(file)
                 run = run_tests(tests, time_limit(tests, durations or {}))
             finally:
