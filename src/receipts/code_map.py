@@ -57,7 +57,15 @@ def _accessor_suffix(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
 
 
 def function_spans(source: str) -> list[Span]:
-    """Every function and method in the source, with its line range and name."""
+    """Every function and method in the source, with its line range and name.
+
+    Source that does not parse (a pull request with a syntax error) has no known functions: every line of it
+    is outside functions, so each step takes its safe side (step 3 runs the whole file's tests).
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):  # ValueError: a NUL byte in the source
+        return []
     spans: list[Span] = []
 
     def visit(node: ast.AST, prefix: str) -> None:
@@ -76,7 +84,7 @@ def function_spans(source: str) -> list[Span]:
                 # Functions can sit inside if/try/with blocks; keep looking with the same prefix.
                 visit(child, prefix)
 
-    visit(ast.parse(source), "")
+    visit(tree, "")
     return spans
 
 

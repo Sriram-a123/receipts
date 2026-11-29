@@ -111,6 +111,25 @@ def test_a_new_function_is_reported_as_new(repo: Path):
     assert changed.new_functions == {"fresh"}
 
 
+def test_a_pull_request_with_a_syntax_error_is_read_not_refused(repo: Path):
+    # Exactly when the tests matter most: the file cannot be read for functions, so every changed line of it
+    # counts as outside functions, and step 3 runs all of the file's tests.
+    base = _commit(repo, {"aiohttp/mod.py": "def kept():\n    return 1\n"}, "base")
+    head = _commit(repo, {"aiohttp/mod.py": "def kept(:\n    return 1\n"}, "a typo")
+    changed = find_changes(repo, base=base, head=head, package_prefix="aiohttp/").files[0]
+    assert changed.kind == CODE and changed.outside_functions is True
+
+
+def test_names_with_letters_outside_ascii_are_read_exactly(repo: Path):
+    # git quotes such names in its plain output ("tests/caf\303\251.txt"); read with -z they are exact.
+    base = _commit(repo, {"README.rst": "x\n"}, "base")
+    head = _commit(repo, {"tests/café.txt": "data\n", "aiohttp/naïve.py": "X = 1\n"}, "add two files")
+    found = {
+        f.path: f.kind for f in find_changes(repo, base=base, head=head, package_prefix="aiohttp/").files
+    }
+    assert found == {"tests/café.txt": TEST_DATA, "aiohttp/naïve.py": CODE}
+
+
 # aiohttp's own lists, as `receipts setup` proposes them for the copy (.github/receipts.toml).
 RUN_EVERYTHING = ["setup.py", "setup.cfg", "pyproject.toml", "pytest.ini", "requirements/", ".github/receipts.toml",
                   "Makefile", "MANIFEST.in", ".coveragerc.toml"]  # fmt: skip

@@ -117,7 +117,11 @@ def imported_modules(path: str, source: str, root: str = "") -> set[str]:
     if not path.endswith("__init__.py"):
         package_parts = package_parts[:-1]
     found: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):  # a file that does not parse imports nothing that can be read
+        return found
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):

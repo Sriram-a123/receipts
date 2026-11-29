@@ -199,12 +199,21 @@ def find_changes(
     test_folders: frozenset[str] = DEFAULT_TEST_FOLDERS,
 ) -> Changes:
     """Everything step 3 needs to know about what changed between two commits."""
-    status_lines = _git(repo, "diff", "--name-status", "-M", base, head).splitlines()
+    # NUL-separated (-z): names come back exactly as they are, never quoted or escaped (git quotes names with
+    # letters outside ASCII, tabs or quotes in the plain form).
+    fields = _git(repo, "diff", "-z", "--name-status", "-M", base, head).split("\0")
+    entries: list[tuple[str, str | None, str]] = []
+    index = 0
+    while index < len(fields) and fields[index]:
+        status = fields[index][0]
+        if status in ("R", "C"):
+            entries.append((status, fields[index + 1], fields[index + 2]))
+            index += 3
+        else:
+            entries.append((status, None, fields[index + 1]))
+            index += 2
     files: list[ChangedFile] = []
-    for status_line in status_lines:
-        parts = status_line.split("\t")
-        status = parts[0][0]
-        old_path, path = (parts[1], parts[2]) if status in ("R", "C") else (None, parts[1])
+    for status, old_path, path in entries:
         kind = file_kind(path, package_prefix, run_everything=run_everything, no_tests_read=no_tests_read,
                          test_folders=test_folders)  # fmt: skip
         changed = ChangedFile(path=path, status=status, kind=kind, old_path=old_path)
