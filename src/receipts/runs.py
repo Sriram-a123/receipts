@@ -1,14 +1,18 @@
 """Finding a pull request's Receipts runs on GitHub, and a fingerprint of its code (for reusing results).
 
 WHAT this file does
-    - `newest_runs(runs)`: from GitHub's list of runs for one commit, the newest
-      finished run of each of Receipts' workflows ("receipts-pr", the checks
-      without AI; "receipts-ai", the AI job).
-    - `fetch(repo, head_sha, out)`: downloads those runs' files ("receipts-run",
-      "receipts-think") into a folder, as data, and says which runs they came
-      from (their ids, links and start times, from GitHub's own record).
-    - `wait_for(repo, head_sha, workflow)`: waits until a workflow's run for this
-      commit has finished (the AI job waits for the checks without AI).
+    - `finished_runs(runs)` / `newest_runs(runs)`: from GitHub's list of runs for
+      one commit, the finished runs of each of Receipts' workflows, newest first
+      ("receipts-pr", the checks without AI; "receipts-ai", the AI job).
+    - `fetch(repo, head_sha, out)`: downloads, for each workflow, the files of
+      the newest finished run that has results ("receipts-run", "receipts-think")
+      into a folder, as data, and says which runs they came from (their ids,
+      links and start times, from GitHub's own record). A run without results
+      (Receipts did not start on it, for example when only a label was added,
+      or it was cancelled before keeping its files) never hides an earlier run
+      of the same commit that has them.
+    - `wait_for(repo, head_sha, workflow)`: waits until every run of a workflow
+      for this commit has finished (the AI job waits for the checks without AI).
     - `code_fingerprint(...)`: one hash of everything that can change a result:
       every file except those no test reads, the record the choice used,
       Receipts' own version and the settings. Two pushes with the same
@@ -36,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -57,38 +62,75 @@ def runs_for(repo: str, head_sha: str) -> list[dict[str, Any]]:
     return json.loads(done.stdout).get("workflow_runs", []) if done.returncode == 0 else []
 
 
-def newest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The newest finished run of each workflow (by GitHub's run number)."""
-    found: dict[str, dict[str, Any]] = {}
+def _newest_first(run: dict[str, Any]) -> tuple[int, int]:
+    return (-int(run.get("run_number") or 0), -int(run.get("run_attempt") or 0))
+
+
+def finished_runs(runs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The finished runs of each workflow, newest first (by GitHub's run number, then attempt)."""
+    found: dict[str, list[dict[str, Any]]] = {}
     for key, name in WORKFLOWS.items():
         finished = [r for r in runs if r.get("name") == name and r.get("status") == "completed"]
         if finished:
-            found[key] = max(finished, key=lambda r: (r.get("run_number", 0), r.get("run_attempt", 0)))
+            found[key] = sorted(finished, key=_newest_first)
     return found
 
 
+def newest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The newest finished run of each workflow."""
+    return {key: candidates[0] for key, candidates in finished_runs(runs).items()}
+
+
+def has_results(key: str, folder: Path) -> bool:
+    """Whether downloaded files hold a run's results: for the checks, that Receipts started on it (gate.json)."""
+    if key != "pr":
+        return True
+    gate = folder / "gate.json"
+    try:
+        return not gate.exists() or json.loads(gate.read_text()).get("run") is not False
+    except (OSError, ValueError):
+        return (
+            True  # an unreadable gate does not hide the run's other files; the publisher reads them as data
+        )
+
+
+def _download(repo: str, run: dict[str, Any], key: str, folder: Path) -> bool:
+    shutil.rmtree(folder, ignore_errors=True)  # only this tool's own download folder, emptied before each try
+    done = _gh("run", "download", str(run["id"]), "--repo", repo, "-n", ARTIFACTS[key], "-D", str(folder))
+    return done.returncode == 0
+
+
 def fetch(repo: str, head_sha: str, out: Path) -> dict[str, Any]:
-    """Download the newest finished runs' files for this commit; returns what was found."""
-    found = newest_runs(runs_for(repo, head_sha))
+    """Download, per workflow, the newest finished run's files that hold results; returns what was found."""
     result: dict[str, Any] = {}
-    for key, run in found.items():
+    for key, candidates in finished_runs(runs_for(repo, head_sha)).items():
         folder = out / ARTIFACTS[key]
-        done = _gh("run", "download", str(run["id"]), "--repo", repo, "-n", ARTIFACTS[key], "-D", str(folder))
-        result[key] = {"id": run["id"], "url": run.get("html_url", ""), "started": run.get("run_started_at", ""),
-                       "conclusion": run.get("conclusion"), "files": done.returncode == 0}  # fmt: skip
+        chosen, files = None, False
+        for run in candidates:
+            if _download(repo, run, key, folder) and has_results(key, folder):
+                chosen, files = run, True
+                break
+        if chosen is None:  # no run with results: the newest, as it is (e.g. Receipts did not start on it)
+            chosen = candidates[0]
+            files = _download(repo, chosen, key, folder)
+        result[key] = {"id": chosen["id"], "url": chosen.get("html_url", ""), "started": chosen.get("run_started_at", ""),
+                       "conclusion": chosen.get("conclusion"), "files": files}  # fmt: skip
     return result
 
 
 def wait_for(
     repo: str, head_sha: str, workflow: str, *, minutes: int, every: int = 30, clock: Any = time.monotonic
 ) -> dict[str, Any] | None:
-    """The workflow's newest finished run for this commit, waiting up to `minutes`; None if it never finished."""
+    """Wait until every run of the workflow for this commit has finished; the newest, or None past `minutes`.
+
+    Every run, not just one: an older run of the same commit (one that did not start, say) may already have
+    finished while the run of this very event is still going.
+    """
     deadline = clock() + minutes * 60
     while True:
-        key = next(k for k, name in WORKFLOWS.items() if name == workflow)
-        run = newest_runs(runs_for(repo, head_sha)).get(key)
-        if run is not None:
-            return run
+        runs = [r for r in runs_for(repo, head_sha) if r.get("name") == workflow]
+        if runs and all(r.get("status") == "completed" for r in runs):
+            return min(runs, key=_newest_first)
         if clock() >= deadline:
             return None
         time.sleep(every)

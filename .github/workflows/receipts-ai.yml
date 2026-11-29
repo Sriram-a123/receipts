@@ -6,7 +6,9 @@
 #   "on"   allows real calls, with the CLAUDE_CODE_OAUTH_TOKEN secret.
 #
 # WHAT this does
-#   1. Waits until this commit's receipts-pr run has finished, and downloads its files.
+#   1. Checks the main code's [start] settings for this event, as receipts-pr does; then waits
+#      until every receipts-pr run for this commit has finished, and downloads the files of
+#      the newest one that has results.
 #   2. Reuses an earlier push's AI results when the code and the pull request's text are
 #      the same (the fingerprint of receipts-pr.yml, plus the title and the text).
 #   3. `receipts think`: the AI steps, run by the LangGraph flow. The settings and the
@@ -25,6 +27,10 @@ name: receipts-ai
 
 on:
   pull_request:
+    # Pushes, and the two events that only touch the pull request's record: a label added (the [start]
+    # label starts Receipts) and a draft marked ready (when drafts are not checked). `receipts start`
+    # decides whether each one starts anything.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 
 permissions:
   contents: read
@@ -33,7 +39,9 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: receipts-ai-${{ github.event.pull_request.number }}
+  # A newer push replaces the older run of the same pull request. A label or "ready" never cancels a
+  # run: those events have their own group.
+  group: receipts-ai-${{ github.event.pull_request.number }}-${{ contains(fromJSON('["labeled", "ready_for_review"]'), github.event.action) && github.event.action || 'push' }}
   cancel-in-progress: true
 
 env:
@@ -62,7 +70,12 @@ jobs:
       - name: Install Receipts at a pinned commit (with the AI and step 6 parts)
         run: uv tool install "receipts[ai,measure] @ $RECEIPTS_SOURCE"
 
+      - name: Does Receipts run on this event? (the main code's [start] settings, as in receipts-pr)
+        id: gate
+        run: receipts start --event "$GITHUB_EVENT_PATH" --out gate --github-output "$GITHUB_OUTPUT"
+
       - name: Wait for this commit's checks without AI, and download their files
+        if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -72,6 +85,7 @@ jobs:
           mv fetched/receipts-run receipts-run
 
       - name: Restore the newest record of the main code (the test map, for step 7)
+        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: record
@@ -80,6 +94,7 @@ jobs:
 
       - name: The fingerprint of the code and of the pull request's text
         id: print
+        if: steps.gate.outputs.run == 'true'
         env:
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
@@ -90,13 +105,14 @@ jobs:
 
       - name: Reuse an earlier push's AI results with the same code and text, if there is one
         id: reuse
+        if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: receipts-think
           key: receipts-think-${{ steps.print.outputs.fingerprint }}
 
       - name: Restore the day's AI spend (kept by the publisher; this job only reads it)
-        if: steps.reuse.outputs.cache-hit != 'true'
+        if: steps.gate.outputs.run == 'true' && steps.reuse.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: memory
@@ -104,7 +120,7 @@ jobs:
           restore-keys: receipts-memory-
 
       - name: The AI steps (5.4, 7 and 8), run by the flow
-        if: steps.reuse.outputs.cache-hit != 'true'
+        if: steps.gate.outputs.run == 'true' && steps.reuse.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RECEIPTS_AI: ${{ vars.RECEIPTS_AI }}
@@ -118,7 +134,7 @@ jobs:
             --spend-file memory/spend.json $real
 
       - name: Keep these AI results for a later push with the same code and text
-        if: steps.reuse.outputs.cache-hit != 'true' && hashFiles('receipts-think/think.json') != ''
+        if: steps.gate.outputs.run == 'true' && steps.reuse.outputs.cache-hit != 'true' && hashFiles('receipts-think/think.json') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: receipts-think

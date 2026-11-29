@@ -50,3 +50,75 @@ def test_fingerprint_ignores_files_no_test_reads(tmp_path):
     assert code_fingerprint(tmp_path, SETTINGS, {"commit": "c1"}, "receipts@2") != first  # another Receipts
     _commit(tmp_path, {"pkg/a.py": "A = 2\n"})
     assert code_fingerprint(tmp_path, SETTINGS, {"commit": "c1"}, "receipts@1") != first
+
+
+class _FakeGitHub:
+    """Stands in for the gh command: a list of runs for one commit, and each run's files by id."""
+
+    def __init__(self, runs, files):
+        self.runs, self.files, self.downloads = runs, files, []
+
+    def __call__(self, *args):
+        import json
+
+        if args[0] == "api":
+            return subprocess.CompletedProcess(args, 0, json.dumps({"workflow_runs": self.runs}), "")
+        run_id = int(args[2])
+        self.downloads.append(run_id)
+        folder = Path(args[args.index("-D") + 1])
+        if run_id not in self.files:
+            return subprocess.CompletedProcess(args, 1, "", "no artifact")
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in self.files[run_id].items():
+            (folder / name).write_text(text)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+
+def test_a_run_without_results_never_hides_an_earlier_run_of_the_same_commit(tmp_path, monkeypatch):
+    # Run 2 is newer but did not start (only a label was added); the AI job's newest run kept no files
+    # (it stopped at its own start check). The comment must come from the runs that hold results.
+    import receipts.runs as runs_module
+
+    runs = [{"name": "receipts-pr", "status": "completed", "run_number": 1, "id": 1},
+            {"name": "receipts-pr", "status": "completed", "run_number": 2, "id": 2},
+            {"name": "receipts-ai", "status": "completed", "run_number": 1, "id": 3},
+            {"name": "receipts-ai", "status": "completed", "run_number": 2, "id": 4}]  # fmt: skip
+    files = {1: {"gate.json": '{"run": true, "reason": "starts"}', "choice.json": "{}"},
+             2: {"gate.json": '{"run": false, "reason": "only a label was added"}'},
+             3: {"think.json": '{"status": "ran"}'}}  # fmt: skip
+    monkeypatch.setattr(runs_module, "_gh", _FakeGitHub(runs, files))
+    found = runs_module.fetch("o/r", "abc", tmp_path)
+    assert found["pr"]["id"] == 1 and found["pr"]["files"] is True
+    assert (tmp_path / "receipts-run" / "choice.json").exists()
+    assert not (tmp_path / "receipts-run" / "gate.json").read_text().count("false")  # run 2's files are gone
+    assert found["ai"]["id"] == 3 and (tmp_path / "receipts-think" / "think.json").exists()
+
+
+def test_when_no_run_started_the_newest_is_used_as_it_is(tmp_path, monkeypatch):
+    import receipts.runs as runs_module
+
+    runs = [{"name": "receipts-pr", "status": "completed", "run_number": 1, "id": 1},
+            {"name": "receipts-pr", "status": "completed", "run_number": 2, "id": 2}]  # fmt: skip
+    files = {
+        1: {"gate.json": '{"run": false, "reason": "draft"}'},
+        2: {"gate.json": '{"run": false, "reason": "x"}'},
+    }
+    monkeypatch.setattr(runs_module, "_gh", _FakeGitHub(runs, files))
+    found = runs_module.fetch("o/r", "abc", tmp_path)
+    assert found["pr"]["id"] == 2 and '"x"' in (tmp_path / "receipts-run" / "gate.json").read_text()
+
+
+def test_waiting_lasts_until_every_run_of_the_workflow_has_finished(monkeypatch):
+    # An older run of the same commit finished long ago; the run of this very event is still going.
+    import receipts.runs as runs_module
+
+    states = iter([
+        [{"name": "receipts-pr", "status": "completed", "run_number": 1, "id": 1},
+         {"name": "receipts-pr", "status": "in_progress", "run_number": 2, "id": 2}],
+        [{"name": "receipts-pr", "status": "completed", "run_number": 1, "id": 1},
+         {"name": "receipts-pr", "status": "completed", "run_number": 2, "id": 2}],
+    ])  # fmt: skip
+    monkeypatch.setattr(runs_module, "runs_for", lambda repo, sha: next(states))
+    monkeypatch.setattr(runs_module.time, "sleep", lambda seconds: None)
+    run = runs_module.wait_for("o/r", "abc", "receipts-pr", minutes=5, clock=lambda: 0)
+    assert run["id"] == 2

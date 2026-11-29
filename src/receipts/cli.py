@@ -833,7 +833,7 @@ def _find_merged_run(repo: str, commit: str, folder: Path) -> tuple[int | None, 
     (receipts-think, into folder/think) from its receipts-ai run, each the newest
     finished one for the pull request's last commit (receipts.runs).
     """
-    from receipts.runs import ARTIFACTS, newest_runs, runs_for
+    from receipts.runs import ARTIFACTS, fetch
 
     done = subprocess.run(["gh", "api", f"repos/{repo}/commits/{commit}/pulls"], capture_output=True, text=True,
                           check=False)  # fmt: skip
@@ -842,14 +842,14 @@ def _find_merged_run(repo: str, commit: str, folder: Path) -> tuple[int | None, 
     if not merged:
         return None, None
     pull = merged[0]
-    found = newest_runs(runs_for(repo, pull["head"]["sha"]))
-    if "pr" not in found:
+    downloads = folder.parent / f"{folder.name}-downloads"
+    found = fetch(repo, pull["head"]["sha"], downloads)  # the same runs the publisher used for its comment
+    if not found.get("pr", {}).get("files"):
         return pull["number"], None
-    folder.mkdir(parents=True, exist_ok=True)
-    for key, destination in (("pr", folder), ("ai", folder / "think")):
-        if key in found:
-            subprocess.run(["gh", "run", "download", str(found[key]["id"]), "--repo", repo, "-n", ARTIFACTS[key],
-                            "-D", str(destination)], capture_output=True, text=True, check=False)  # fmt: skip
+    shutil.rmtree(folder, ignore_errors=True)
+    shutil.copytree(downloads / ARTIFACTS["pr"], folder)
+    if found.get("ai", {}).get("files"):
+        shutil.copytree(downloads / ARTIFACTS["ai"], folder / "think")
     return pull["number"], folder if (folder / "choice.json").exists() else None
 
 
@@ -1016,6 +1016,9 @@ def _think(args: argparse.Namespace) -> int:
         print(f"AI job not run: {reason}")
         return 0
 
+    gate = read_json(args.run_dir / "gate.json", None)
+    if isinstance(gate, dict) and gate.get("run") is False:
+        return stop(f"Receipts did not start on this pull request: {str(gate.get('reason', ''))[:300]}")
     choice = read_json(args.run_dir / "choice.json", None)
     if not isinstance(choice, dict) or "base" not in choice:
         return stop("the run job's files could not be read")
@@ -1081,16 +1084,27 @@ def _think(args: argparse.Namespace) -> int:
 
 def _start(args: argparse.Namespace) -> int:
     """Whether Receipts runs on this pull request ([start] settings); writes gate.json and the job's output."""
+    from receipts.settings import SettingsError, parse_settings
     from receipts.start import should_start
 
-    settings = load_settings(args.settings)
-    pull = (json.loads(args.event.read_text()).get("pull_request") or {}) if args.event.exists() else {}
-    base = (pull.get("base") or {}).get("sha", "")
-    diff = subprocess.run(
-        ["git", "diff", "--name-only", base, "HEAD"], capture_output=True, text=True, check=False
-    )
-    changed = diff.stdout.split() if base and diff.returncode == 0 else []
-    run, reason = should_start(settings.start, pull, changed)
+    event = json.loads(args.event.read_text()) if args.event.exists() else {}
+    pull = event.get("pull_request") or {}
+    base = _commit_of(args.base) or ""
+    # The [start] settings come from the main code (the old code), so a pull request cannot switch Receipts
+    # off for itself; only a pull request that adds Receipts to a project has none there, and uses its own.
+    shown = subprocess.run(["git", "show", f"{base}:{args.settings.as_posix()}"], capture_output=True, text=True,
+                           check=False) if base else None  # fmt: skip
+    try:
+        settings = parse_settings(shown.stdout) if shown is not None and shown.returncode == 0 else None
+    except (SettingsError, ValueError):
+        settings = None
+    settings = settings or load_settings(args.settings)
+    # Both names of a moved file count ("--no-renames"), and names are read one per line (they may hold spaces).
+    diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, "HEAD"], capture_output=True,
+                          text=True, check=False) if base else None  # fmt: skip
+    changed = diff.stdout.splitlines() if diff is not None and diff.returncode == 0 else []
+    run, reason = should_start(settings.start, pull, changed, action=str(event.get("action", "")),
+                               added_label=str((event.get("label") or {}).get("name", "")))  # fmt: skip
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "gate.json").write_text(json.dumps({"run": run, "reason": reason}) + "\n")
     if args.github_output:
@@ -1274,6 +1288,8 @@ def main(argv: list[str] | None = None) -> int:
     start = commands.add_parser("start", help="whether Receipts runs on this pull request ([start] settings)")
     start.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"))
     start.add_argument("--event", type=Path, required=True, help="the pull request event (GITHUB_EVENT_PATH)")
+    start.add_argument("--base", default="HEAD^1", help="the old code: its [start] settings and the changed files"
+                       " are read against it (default: HEAD^1, the main code in GitHub's trial merge)")  # fmt: skip
     start.add_argument("--out", type=Path, required=True, help="folder to write gate.json into")
     start.add_argument("--github-output", default="", help="the job's output file (GITHUB_OUTPUT)")
     start.set_defaults(handler=_start)

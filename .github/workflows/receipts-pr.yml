@@ -31,13 +31,19 @@ name: receipts-pr
 
 on:
   pull_request:
+    # Pushes, and the two events that only touch the pull request's record: a label added (the [start]
+    # label starts Receipts) and a draft marked ready (when drafts are not checked). `receipts start`
+    # decides whether each one starts anything.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 
 permissions:
   contents: read
 
 concurrency:
-  group: receipts-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true # a newer push replaces the older run
+  # A newer push replaces the older run of the same pull request. A label or "ready" never cancels a
+  # run: those events have their own group.
+  group: receipts-pr-${{ github.event.pull_request.number }}-${{ contains(fromJSON('["labeled", "ready_for_review"]'), github.event.action) && github.event.action || 'push' }}
+  cancel-in-progress: true
 
 env:
   RECEIPTS_SOURCE: git+https://github.com/Sriram-a123/receipts@eec6e1d553e5e0323a5cc1e524ad4718b2deb8b1
