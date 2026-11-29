@@ -122,3 +122,26 @@ def test_a_box_that_gives_no_report_is_the_environment_not_the_author():
     results = investigate(failures=[{"test": "tests/test_a.py::test_x", "text": "AssertionError", "collection": False}],
                           run_new=broken, run_old=broken, ran_changed_line=set(), history=[])  # fmt: skip
     assert results[0]["verdict"] == "environment"
+
+
+def test_changed_lines_are_found_whether_coverage_kept_absolute_or_relative_paths(tmp_path):
+    """Coverage records absolute paths unless a project asks for relative ones; both must give the same answer."""
+    from coverage import CoverageData
+
+    from receipts.investigate import tests_that_ran_lines
+    from receipts.measure import runners_by_line
+
+    (tmp_path / "pkg").mkdir()
+    source = tmp_path / "pkg" / "a.py"
+    source.write_text("x = 1\n")
+    for name, path in (("absolute", str(source.resolve())), ("relative", "pkg/a.py")):
+        data = CoverageData(str(tmp_path / f".coverage-{name}"))
+        data.set_context("tests/test_a.py::test_x|run")
+        data.add_lines({path: [1]})
+        data.write()
+        assert tests_that_ran_lines(tmp_path / f".coverage-{name}", {"pkg/a.py": [1]}, tmp_path) == {
+            "tests/test_a.py::test_x"
+        }, name
+        assert runners_by_line(tmp_path / f".coverage-{name}", {"pkg/a.py": [1]}, tmp_path)["pkg/a.py"][
+            1
+        ] == {"tests/test_a.py::test_x"}, name

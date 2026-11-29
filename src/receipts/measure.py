@@ -54,7 +54,7 @@ from typing import Any
 from coverage import CoverageData
 
 from receipts.code_map import function_spans
-from receipts.record import context_to_node_id
+from receipts.record import context_to_node_id, relative_measured
 
 MAX_PLANTED = 40  # page 02, 6.2: at most 40 for the whole pull request (settings [limits] planted_bugs)
 SEED = "receipts-step-6"  # page 02: the same pull request always gets the same planted bugs
@@ -239,7 +239,7 @@ def plan_planted_bugs(
 
 
 def runners_by_line(
-    coverage_file: Path, changed_lines: dict[str, list[int]]
+    coverage_file: Path, changed_lines: dict[str, list[int]], root: Path | None = None
 ) -> dict[str, dict[int, set[str]]]:
     """For each changed line, the tests that ran it (from step 4's per-test coverage)."""
     found: dict[str, dict[int, set[str]]] = {path: {} for path in changed_lines}
@@ -247,12 +247,12 @@ def runners_by_line(
         return found
     data = CoverageData(str(coverage_file))
     data.read()
-    measured = set(data.measured_files())
+    measured = relative_measured(data, root or Path.cwd())
     for path, lines in changed_lines.items():
         if path not in measured:
             continue
         wanted = set(lines)
-        for line, contexts in data.contexts_by_lineno(path).items():
+        for line, contexts in data.contexts_by_lineno(measured[path]).items():
             if line in wanted:
                 tests = {t for t in map(context_to_node_id, contexts) if t}
                 if tests:

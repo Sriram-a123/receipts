@@ -53,7 +53,7 @@ from receipts.code_map import function_spans
 from receipts.gates import Candidate, behaviour_rows, both_fail, decide, patch_for
 from receipts.investigate import failures_from_report
 from receipts.measure import NO_REPORT, OWN_CHECK, SECONDS_PER_BUG, clear_bytecode, outcome_of, planted_source
-from receipts.record import context_to_node_id
+from receipts.record import context_to_node_id, relative_measured
 from receipts.verdicts import failure_signature
 
 MAX_CLAIMS = 5
@@ -452,8 +452,8 @@ class BoxCandidateRunner:
             if coverage_file.exists():
                 data = CoverageData(str(coverage_file))
                 data.read()
-                for path in data.measured_files():
-                    for line, contexts in data.contexts_by_lineno(path).items():
+                for path, measured in relative_measured(data, self.new_dir).items():
+                    for line, contexts in data.contexts_by_lineno(measured).items():
                         for test in filter(None, map(context_to_node_id, contexts)):
                             lines.setdefault(test.split("[")[0].split("::")[-1], set()).add((path, line))
                 coverage_file.unlink(missing_ok=True)

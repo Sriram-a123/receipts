@@ -109,6 +109,16 @@ def build_test_map(coverage_file: Path, root: Path, *, package_prefix: str) -> d
     }
 
 
+def relative_measured(data: CoverageData, root: Path) -> dict[str, str]:
+    """Each file coverage measured, under its path relative to the project (it may have recorded absolute ones).
+
+    Every step that asks "did this test run a changed line?" compares coverage's
+    files with git's relative paths; this makes the answer the same whether or not
+    the project's coverage settings ask for relative paths.
+    """
+    return {_relative(measured, root): measured for measured in data.measured_files()}
+
+
 def lookup_tests(test_map: dict[str, Any], function_key: str) -> list[str]:
     """The names of the tests that ran a function, for example "aiohttp/web_response.py::X.y"."""
     return [test_map["tests"][index] for index in test_map["functions"].get(function_key, [])]

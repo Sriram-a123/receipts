@@ -54,7 +54,7 @@ from coverage import CoverageData
 from receipts.box import TIMED_OUT_EXIT
 from receipts.measure import NO_REPORT
 from receipts.order import Replay, earlier_in_lane, order_check
-from receipts.record import context_to_node_id, node_id
+from receipts.record import context_to_node_id, node_id, relative_measured
 from receipts.verdicts import Evidence, environment_problem, failure_signature, give_verdict
 
 NEW_RERUNS = 3
@@ -80,19 +80,21 @@ def failures_from_report(report: Path) -> list[dict[str, str]]:
     return failed
 
 
-def tests_that_ran_lines(coverage_file: Path, changed_lines: dict[str, list[int]]) -> set[str]:
+def tests_that_ran_lines(
+    coverage_file: Path, changed_lines: dict[str, list[int]], root: Path | None = None
+) -> set[str]:
     """The tests that ran at least one of the changed lines (from step 4's per-test coverage)."""
     if not coverage_file.exists():
         return set()
     data = CoverageData(str(coverage_file))
     data.read()
-    measured = set(data.measured_files())
+    measured = relative_measured(data, root or Path.cwd())
     found: set[str] = set()
     for path, lines in changed_lines.items():
         if path not in measured:
             continue
         wanted = set(lines)
-        for line, contexts in data.contexts_by_lineno(path).items():
+        for line, contexts in data.contexts_by_lineno(measured[path]).items():
             if line in wanted:
                 found.update(t for t in map(context_to_node_id, contexts) if t)
     return found
