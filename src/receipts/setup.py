@@ -15,6 +15,7 @@ WHAT this file does
                        name), or the only top-level package
       [box] install    the project's own test requirements, if it keeps them
                        (a requirements file whose name says "test"), else its
+                       uv lock file (uv sync, every extra and group), else its
                        test extra in pyproject.toml, else pytest and pytest-cov
       run_everything   exactly the files those install commands read (each
                        requirements file and every file it includes with
@@ -141,6 +142,10 @@ def propose_install(root: Path) -> tuple[list[str], list[str]]:
         command = f"uv pip install -r {main}" + (f" -c {lock}" if lock and (root / lock).is_file() else "")
         files = requirement_files(root, main) + ([lock] if lock and (root / lock).is_file() else [])
         return [command, "uv pip install -e ."], files
+    if (
+        root / "uv.lock"
+    ).is_file():  # the project pins everything with uv: install exactly that, with all extras
+        return ["uv sync --frozen --all-extras --all-groups", "uv pip install pytest-cov"], ["uv.lock"]
     extras = _toml(root / "pyproject.toml").get("project", {}).get("optional-dependencies", {})
     for extra in ("test", "tests", "testing"):
         if extra in extras:

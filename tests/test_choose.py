@@ -156,3 +156,12 @@ def test_importers_are_found_for_relative_and_absolute_imports():
     assert importers_of("aiohttp/helpers.py", sources) == ["aiohttp/client.py", "aiohttp/web_response.py"]
     assert importers_of("aiohttp/web_response.py", sources) == ["aiohttp/web.py"]
     assert module_name("aiohttp/__init__.py") == "aiohttp"
+
+
+def test_shared_data_in_a_folder_without_tests_chooses_the_folder_above_that_has_them():
+    from receipts.changes import TEST_DATA
+
+    test_map = {**REAL_MAP}  # aiohttp's tests live in tests/
+    choice = choose_tests(_change("tests/fixtures/data/sample.bin", TEST_DATA), test_map, history=[], sources={},
+                          always_run=[])  # fmt: skip
+    assert sorted(choice.targets) == ["tests"]

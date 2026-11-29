@@ -54,7 +54,17 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
-from receipts.changes import CODE, EVERYTHING, NO_TESTS, OTHER, SHARED_SETUP, TEST, TEST_DATA, Changes
+from receipts.changes import (
+    CODE,
+    EVERYTHING,
+    NO_TESTS,
+    OTHER,
+    SHARED_SETUP,
+    TEST,
+    TEST_DATA,
+    Changes,
+    folders_of_tests,
+)
 
 EVERY_TEST_REASONS = {
     EVERYTHING: "is on the project's run_everything list",
@@ -129,9 +139,18 @@ def _tests_of_file(test_map: dict[str, Any], path: str) -> set[str]:
     return found
 
 
-def _folder(path: str) -> str:
-    parent = str(PurePosixPath(path).parent)
-    return "." if parent in ("", ".") else parent
+def _folder(path: str, test_folders: frozenset[str]) -> str:
+    """The nearest folder above the file that the test map knows tests in (its own folder, or an ancestor).
+
+    Shared setup or test data can sit in a folder with no tests of its own (a
+    data folder inside tests/): the tests that use it live above it.
+    """
+    folder = PurePosixPath(path).parent
+    while str(folder) not in (".", ""):
+        if any(known == str(folder) or known.startswith(str(folder) + "/") for known in test_folders):
+            return str(folder)
+        folder = folder.parent
+    return "."
 
 
 def choose_tests(
@@ -144,6 +163,7 @@ def choose_tests(
     widen: int = 0,
 ) -> Choice:
     choice = Choice()
+    test_folders = folders_of_tests(test_map)
     if widen >= 2:
         choice.run_everything("a recent miss widened the choice to every test")
 
@@ -160,7 +180,9 @@ def choose_tests(
             continue
         if kind in (SHARED_SETUP, TEST_DATA):
             what = "shared test setup" if kind == SHARED_SETUP else "a data file that tests read"
-            choice.add(_folder(changed.path), f"{changed.path} is {what}: every test in its folder")
+            choice.add(
+                _folder(changed.path, test_folders), f"{changed.path} is {what}: every test in its folder"
+            )
             continue
         if kind == CODE:
             mapped_path = changed.old_path or changed.path

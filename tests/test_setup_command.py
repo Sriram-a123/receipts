@@ -79,3 +79,13 @@ def test_the_command_never_writes_over_an_existing_file(tmp_path, capsys):
     assert main(["setup", "--root", str(tmp_path), "--write"]) == 1
     assert (tmp_path / ".github" / "receipts.toml").read_text() == "# the team's own\n"
     assert parse_settings(written).package_prefix == "lib/"
+
+
+def test_a_project_pinned_with_uv(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "lib"\n')
+    (tmp_path / "uv.lock").write_text("version = 1\n")
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "__init__.py").write_text("")
+    settings = parse_settings(propose(tmp_path))
+    assert settings.box.install == ["uv sync --frozen --all-extras --all-groups", "uv pip install pytest-cov"]
+    assert "uv.lock" in settings.run_everything
