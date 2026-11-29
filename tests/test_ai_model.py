@@ -8,13 +8,21 @@ WHAT is tested, and WHY
       never read as an instruction.
     - The stand-in model keeps every question, so tests can check exactly which
       material reached the model.
+    - The shared budget, with the SDK's own result type and only the network
+      call stood in for: two calls at the same time (the flow runs two steps side
+      by side) never count on the same money; a call that breaks counts as all it
+      held; money set aside for one step is held only by that step's calls; each
+      cost is booked to its step; a failed call is a ModelError, so the step
+      records "not run" instead of stopping the job.
 """
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
-from receipts.ai.model import ClaudeModel, ModelError, StandInModel, build_prompt
+from receipts.ai.model import STEP, Budget, ClaudeModel, ModelError, StandInModel, build_prompt
 
 
 def test_real_calls_are_refused_unless_allowed():
@@ -35,3 +43,63 @@ def test_stand_in_model_records_questions():
     assert model.questions[0]["material"] == {"a": 1}
     with pytest.raises(ModelError):
         model.ask("q", {}, {})
+
+
+def _stand_in_for_the_network(monkeypatch, cost=None, gate=None, error=None):
+    """Replaces only the SDK's query function; it answers with the SDK's own ResultMessage."""
+    sdk = pytest.importorskip("claude_agent_sdk")
+    allowed = []
+
+    async def query(prompt, options):
+        allowed.append(options.max_budget_usd)
+        if gate is not None:
+            gate.wait(timeout=5)  # both calls are inside the SDK at the same moment
+        if error is not None:
+            raise error
+        yield sdk.ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                                session_id="s", total_cost_usd=cost, structured_output={"ok": True})  # fmt: skip
+
+    monkeypatch.setattr(sdk, "query", query)
+    return allowed
+
+
+def test_two_calls_at_the_same_time_never_count_on_the_same_money(monkeypatch):
+    allowed = _stand_in_for_the_network(monkeypatch, cost=0.05, gate=threading.Barrier(2))
+    budget = Budget(limit_usd=1.0)
+    model = ClaudeModel(model="claude-sonnet-5-5", max_budget_usd=0.8, allow_real_calls=True, budget=budget)
+    calls = [threading.Thread(target=model.ask, args=("x", {}, {"type": "object"})) for _ in range(2)]
+    for call in calls:
+        call.start()
+    for call in calls:
+        call.join()
+    assert sorted(allowed) == [pytest.approx(0.2), pytest.approx(0.8)]  # together, never more than the limit
+    assert budget.spent_usd == pytest.approx(0.1) and budget.held_usd == 0
+
+
+def test_a_call_that_breaks_counts_as_all_it_held_and_is_a_model_error(monkeypatch):
+    _stand_in_for_the_network(monkeypatch, error=ConnectionError("the connection was lost"))
+    budget = Budget(limit_usd=1.0)
+    model = ClaudeModel(model="claude-sonnet-5-5", max_budget_usd=0.5, allow_real_calls=True, budget=budget)
+    with pytest.raises(ModelError, match="ConnectionError"):
+        model.ask("x", {}, {"type": "object"})
+    assert budget.spent_usd == pytest.approx(0.5) and budget.held_usd == 0
+
+
+def test_money_set_aside_for_a_step_is_held_only_by_its_calls_and_costs_go_to_their_step():
+    budget = Budget(limit_usd=2.0)
+    budget.keep_for("explain_failures", 1.0)
+    token = STEP.set("write_tests")
+    writer = budget.hold(5.0)  # the writer may hold all that is free, but not the explanations' share
+    STEP.reset(token)
+    token = STEP.set("explain_failures")  # meanwhile, side by side, the explanations
+    first, second = budget.hold(0.5), budget.hold(0.8)
+    budget.settle(first, 0.1)
+    budget.settle(second, 0.2)
+    STEP.reset(token)
+    budget.release("explain_failures")
+    token = STEP.set("write_tests")
+    budget.settle(writer, 0.7)
+    STEP.reset(token)
+    assert (writer, first, second) == (1.0, 0.5, 0.5)  # the second explanation gets what is left of its share
+    assert budget.by_step == {"write_tests": 0.7, "explain_failures": pytest.approx(0.3)}
+    assert budget.left() == pytest.approx(1.0)  # 2.0 - 0.7 - 0.3: nothing held or set aside any more

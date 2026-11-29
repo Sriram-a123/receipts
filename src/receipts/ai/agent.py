@@ -114,17 +114,27 @@ class ClaudeAgent:
     def write(self, instructions: str, material: dict[str, Any], workspace: Workspace) -> dict[str, Any]:
         if not self.allow_real_calls:
             raise ModelError("real model calls are switched off until the way to test them is agreed")
-        if self.budget.left() <= 0:
+        allowed_spend = self.budget.hold(self.budget.limit_usd)  # all that this step may hold now
+        if allowed_spend <= 0:
             raise ModelError("the pull request's AI budget is spent")
-        allowed_spend = self.budget.left()
+        cost: float | None = None  # unknown until the session ends: counted as all it held, never less
         try:
-            return asyncio.run(
+            outcome = asyncio.run(
                 asyncio.wait_for(self._run(build_prompt(instructions, material), workspace, allowed_spend),
                                  timeout=self.seconds)
             )  # fmt: skip
+            cost = outcome["cost_usd"]
+            return outcome
         except TimeoutError:
-            self.budget.spend(allowed_spend)  # unknown: counted as all it was allowed, never less
             return {"stopped": f"time limit of {self.seconds} s", "turns": None, "cost_usd": None}
+        except ModelError:
+            raise
+        except Exception as error:  # the SDK, its process or the network: the step records "not run"
+            raise ModelError(
+                f"the writing session failed ({type(error).__name__}: {str(error)[:200]})"
+            ) from error
+        finally:
+            self.budget.settle(allowed_spend, cost)
 
     async def _run(self, prompt: str, workspace: Workspace, allowed_spend: float) -> dict[str, Any]:
         from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, create_sdk_mcp_server, query
@@ -149,7 +159,6 @@ class ClaudeAgent:
                     result = message
         if result is None:
             raise ModelError("the agent ended without a result")
-        self.budget.spend(result.total_cost_usd)
         return {"stopped": result.subtype, "turns": result.num_turns, "cost_usd": result.total_cost_usd}
 
 

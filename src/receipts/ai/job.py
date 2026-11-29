@@ -54,12 +54,13 @@ from typing import Any
 
 from griffe import GriffeError
 
-from receipts.ai.model import Budget, Model, ModelError
+from receipts.ai.model import STEP, Budget, Model, ModelError
 from receipts.ai.note import check_existing_note, gather_facts, write_note
 from receipts.choose import import_root
 from receipts.interface import compare, public_interface
 from receipts.notes import existing_notes
 from receipts.settings import Settings
+from receipts.verdicts import FLAKY_MAY_BE_NEW, failure_signature
 
 MAX_CHANGED_LINES_FOR_TESTS = 400  # page 02, step 7: larger pull requests get no written tests
 MAX_FILE_BYTES = 20_000_000
@@ -90,7 +91,6 @@ class JobParts:
     write_round: Callable[[dict[str, Any]], dict[str, Any]]  # step 7.2, one round; given the flow state
     check_round: Callable[[dict[str, Any]], dict[str, Any]]  # step 7.3, gates; given the flow state
     log: list[str] = field(default_factory=list)
-    costs: dict[str, float] = field(default_factory=dict)  # what each step spent (page 02: cost per step)
 
 
 def read_json(path: Path, default: Any = None) -> Any:
@@ -241,6 +241,17 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
         evidence = gather_evidence(inputs)
         wanted, reason = writing_wanted(evidence, inputs.settings.limits.size_for_writing)
         evidence["writing_wanted"], evidence["tests_reason"] = wanted, reason
+        if evidence["failures"] and parts_on.explanations and parts_on.failures:
+            # The explanations run side by side with the writer. Their calls are few and small, and a failure is
+            # the most urgent part of the comment, so their most is set aside before the writer holds its money:
+            # per error group, one call for "flaky, may be new", two (a second try) for the others.
+            groups = {
+                (f["verdict"], failure_signature(str(f.get("failure", "")))) for f in evidence["failures"]
+            }
+            calls = sum(1 if verdict == FLAKY_MAY_BE_NEW else 2 for verdict, _ in groups)
+            parts.budget.keep_for(
+                "explain_failures", calls * float(getattr(parts.small_model, "max_budget_usd", 0.0))
+            )
         gaps = len(evidence["measure"]["gaps"]) if wanted else 0
         return {"evidence": evidence, "gaps_left": gaps, "budget_left": parts.budget.left()}
 
@@ -298,14 +309,15 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
     def costed(
         name: str, step: Callable[[dict[str, Any]], dict[str, Any]]
     ) -> Callable[[dict[str, Any]], dict[str, Any]]:
-        """The step, with what it spent added to its own line of the costs."""
+        """The step, with every call it makes booked to its own line of the costs (receipts.ai.model.STEP)."""
 
         def run(state: dict[str, Any]) -> dict[str, Any]:
-            before = parts.budget.spent_usd
+            token = STEP.set(name)
             try:
                 return step(state)
             finally:
-                parts.costs[name] = round(parts.costs.get(name, 0.0) + parts.budget.spent_usd - before, 4)
+                STEP.reset(token)
+                parts.budget.release(name)  # money set aside for this step and not used is free again
 
         return run
 
@@ -333,7 +345,9 @@ def run_ai_job(inputs: JobInputs, parts: JobParts, *, real_calls: bool) -> dict[
     return {
         "real_calls": real_calls,
         "cost_usd": round(parts.budget.spent_usd, 4),
-        "cost_by_step": parts.costs,
+        "cost_by_step": {
+            (step or "outside the steps"): round(cost, 4) for step, cost in parts.budget.by_step.items()
+        },
         "budget_usd": parts.budget.limit_usd,
         "explanations": state.get("explanations", []),
         "writing": state.get("writing", {}),
