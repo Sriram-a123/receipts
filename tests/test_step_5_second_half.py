@@ -380,3 +380,16 @@ def test_an_old_code_worktree_at_another_commit_is_replaced_not_reused(tmp_path,
     place = tmp_path / "old"
     assert _old_worktree(shas[0], place) and (place / "a.txt").read_text() == "one\n"
     assert _old_worktree(shas[1], place) and (place / "a.txt").read_text() == "two\n"  # not the first one
+
+
+def test_measured_times_come_from_the_record_and_this_runs_reports_with_files_summed(tmp_path):
+    import json as _json
+
+    from receipts.cli import _durations
+
+    (tmp_path / "record").mkdir()
+    (tmp_path / "record" / "durations.json").write_text(_json.dumps({"tests/test_a.py::t1": 1.0,
+                                                                      "tests/test_a.py::t2": 2.0}))  # fmt: skip
+    found = _durations(tmp_path / "record", FIXTURES / "sample_last_modified" / "junit.xml")
+    assert found["tests/test_a.py"] == 3.0  # a whole file's time, for runs of the whole file
+    assert "tests/test_web_response.py::test_last_modified_initial" in found  # this run's own report

@@ -26,8 +26,9 @@ WHAT this file does
       9 none of the above
             -> "undetermined"                                  (evidence shown as is)
 
-    `environment_problem(text)` names one of four environment problems from a
-    failure's text, or returns None.
+    `environment_problem(text)` names a machine problem from exact signals (the
+    box's exit status and time, the error's type, Python's error number), or
+    returns None; never from the wording of a message.
 
 WHY it exists
     "Is this failure my fault?" is the first thing a developer asks. Answering it
@@ -53,6 +54,7 @@ EXAMPLE (page 02's example failure)
 
 from __future__ import annotations
 
+import errno
 import re
 from dataclasses import dataclass, field
 
@@ -69,21 +71,14 @@ UNDETERMINED = "undetermined"
 # Verdicts that turn Receipts' own mark on the pull request red (page 02, step 5.2).
 RED_VERDICTS = {CAUSED_CANNOT_START, CAUSED_TEST_ORDER, CAUSED, UNDETERMINED}
 
-# The four environment problems, by name. Each pattern is searched in the failure's text.
-ENVIRONMENT_PROBLEMS = {
-    "the package server could not be reached": re.compile(
-        r"(Could not (find|fetch|connect).*(pypi|pythonhosted|index)|Failed to (fetch|download).*(pypi|pythonhosted))",
-        re.IGNORECASE,
-    ),
-    "memory ran out": re.compile(
-        r"(MemoryError|Cannot allocate memory|out of memory|OOM ?killed)", re.IGNORECASE
-    ),
-    "the disk was full": re.compile(r"No space left on device", re.IGNORECASE),
-    # pytest-timeout writes "Timeout (>120.0s)" (as in aiohttp's own CI logs); older versions "Timeout >120.0s".
-    "the box ran out of time": re.compile(
-        r"(Timeout \(?>\d+(\.\d+)?s\)?|timed out after \d+)", re.IGNORECASE
-    ),
-}
+# Receipts' own words for what the box itself saw, written by the runners from the box's exit status and its
+# time (receipts.investigate.box_stopped), so a machine problem is read from facts, never from the wording of
+# someone else's message.
+BOX_TIMED_OUT = "the box ran out of time"  # the box's own time limit stopped the run
+BOX_KILLED = "the box was killed before its time limit"  # by the kernel, at the box's memory limit
+TIME = "the box ran out of time"
+MEMORY = "memory ran out"
+DISK = "the disk was full"
 
 
 @dataclass
@@ -160,10 +155,25 @@ def give_verdict(evidence: Evidence) -> Verdict:
 
 
 def environment_problem(text: str) -> str | None:
-    """The name of the environment problem the text shows, or None."""
-    for name, pattern in ENVIRONMENT_PROBLEMS.items():
-        if pattern.search(text):
-            return name
+    """The machine problem a failure shows (page 02's named problems), from exact signals only.
+
+    - the box's own time limit stopped the run (Receipts' record of the box's exit status) -> TIME
+    - the box was killed before its time (the kernel, at the box's memory limit), or the error's type is
+      MemoryError (pytest's last report line, "path:line: MemoryError") -> MEMORY
+    - an OSError with the "no space left on device" error number, which Python writes as "[Errno 28]" -> DISK
+    The fourth, "the package server could not be reached", can only happen while installing, before any test
+    runs: the install fails, the box gives no result at all, and that counts as "environment" (box_broke).
+    A project's own per-test limit (pytest-timeout) is not the box's: such a test failed, and its reruns and
+    the old code decide the verdict like any other failure.
+    """
+    from receipts.measure import crash_type
+
+    if text.startswith(BOX_TIMED_OUT):
+        return TIME
+    if text.startswith(BOX_KILLED) or crash_type(text) == "MemoryError":
+        return MEMORY
+    if f"[Errno {errno.ENOSPC}]" in text:
+        return DISK
     return None
 
 

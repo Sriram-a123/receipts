@@ -12,3 +12,7 @@ cannot be imported (pytest names it with an empty classname and its dotted modul
 fails and whose fixture then breaks while tearing down (pytest writes that test TWICE: a failure, then an
 error). The host name is "redacted", the time is fixed, the project's folder reads "/project" and the
 Python install "/python/".
+
+`machine.xml` is a real report of the same kind (pytest 9.2.0, xunit1, 29 Nov 2026) from `test_machine.py`:
+a test that raises MemoryError and one that raises the OSError Python gives when the disk is full
+("[Errno 28] No space left on device"). Redacted the same way.

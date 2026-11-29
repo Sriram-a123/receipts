@@ -332,6 +332,29 @@ def _prepare_old_code(base: str, base_dir: Path, settings: Path) -> bool:
     return _old_worktree(base, base_dir) and _install_box(base_dir, settings)
 
 
+def _durations(record: Path, *reports: Path) -> dict[str, float]:
+    """Each test's measured time, for the box runs' time limits: the record's full run on the main code, then
+    the given reports of this pull request (newer, so they win). A file's time is the sum of its tests' times,
+    for the runs of a whole file (does it load on the old code?)."""
+    from receipts.record import read_durations
+
+    durations: dict[str, float] = {}
+    recorded = record / "durations.json"
+    if recorded.exists():
+        try:
+            durations.update({k: float(v) for k, v in json.loads(recorded.read_text()).items()})
+        except (ValueError, TypeError, AttributeError):
+            pass  # an unreadable record only means the box runs get the plain allowance
+    for report in reports:
+        if report.exists():
+            durations.update(read_durations(report))
+    files: dict[str, float] = {}
+    for test, seconds in durations.items():
+        if "::" in test:
+            files[test.split("::")[0]] = files.get(test.split("::")[0], 0.0) + seconds
+    return {**files, **durations}
+
+
 def _investigate(args: argparse.Namespace) -> int:
     out = args.run_dir / "investigation.json"
     if not load_settings(args.settings).parts.failures:
@@ -374,13 +397,14 @@ def _investigate(args: argparse.Namespace) -> int:
     box_cli = [*RECEIPTS, "box", "--settings", str(settings)]
     new_dir = Path.cwd()
     (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
-    run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
+    durations = _durations(args.record, args.run_dir / "chosen.xml")  # each box run's time limit is measured
+    run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns", durations)
 
     base_dir = old_code_dir(new_dir)
     run_old = None
     if _prepare_old_code(choice["base"], base_dir, settings):
         (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
-        run_old = box_runner(box_cli, base_dir, base_dir / ".receipts-reruns")
+        run_old = box_runner(box_cli, base_dir, base_dir / ".receipts-reruns", durations)
     else:
         print("the old code could not be set up: verdicts that need it will be 'undetermined'")
 
@@ -402,8 +426,8 @@ def _investigate(args: argparse.Namespace) -> int:
     # Step 4.4's order (from the verbose log of the chosen run), for the order check of 5.1.
     log = args.run_dir / "chosen-log.txt"
     order = read_order(log.read_text(errors="replace")) if log.exists() else {}
-    replay_new = box_replay(box_cli, new_dir, new_dir / ".receipts-reruns")
-    replay_old = box_replay(box_cli, base_dir, base_dir / ".receipts-reruns") if run_old else None
+    replay_new = box_replay(box_cli, new_dir, new_dir / ".receipts-reruns", durations)
+    replay_old = box_replay(box_cli, base_dir, base_dir / ".receipts-reruns", durations) if run_old else None
 
     results = investigate(
         failures=failures, run_new=run_new, run_old=run_old,
@@ -836,13 +860,14 @@ def _misses(args: argparse.Namespace) -> int:
     box_cli = [*RECEIPTS, "box", "--settings", str(settings)]
     new_dir = Path.cwd()
     (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
-    run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
+    durations = _durations(args.record, full)  # each rerun's time limit is measured: the trial run's times
+    run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns", durations)
     base_dir = old_code_dir(new_dir)
     run_old = None
     needs_old = any(f for f in full_failures)
     if needs_old and _prepare_old_code(choice["base"], base_dir, settings):
         (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
-        run_old = box_runner(box_cli, base_dir, base_dir / ".receipts-reruns")
+        run_old = box_runner(box_cli, base_dir, base_dir / ".receipts-reruns", durations)
     results = find_misses(full_failures, choice, run_new, run_old)
     out.write_text(
         json.dumps({"checked": True, "full_failures": len(full_failures), "misses": results}, indent=1) + "\n"
@@ -1270,6 +1295,8 @@ def main(argv: list[str] | None = None) -> int:
     misses_cmd.add_argument(
         "--run-dir", type=Path, required=True, help="folder with choice.json and full.xml"
     )
+    misses_cmd.add_argument("--record", type=Path, default=Path("record"),
+                            help="the main code's record (its test times, for the reruns' time limits)")  # fmt: skip
     misses_cmd.set_defaults(handler=_misses)
 
     ledger_cmd = commands.add_parser(

@@ -145,11 +145,17 @@ def outcome_of(text: str | None) -> str:
         return NO_RESULT
     if text.startswith(("collection failure", "failed on setup with")):
         return CANNOT_LOAD
+    error_type = crash_type(text)
+    return OWN_CHECK if error_type in OWN_CHECK_TYPES else ERROR
+
+
+def crash_type(text: str) -> str | None:
+    """The type of the error a failure ended with, from pytest's last report line "path:line: ErrorType"."""
     for line in reversed(text.strip().splitlines()):
         crash = _CRASH_LINE.match(line.strip())
         if crash:
-            return OWN_CHECK if crash.group(1).split(".")[-1] in OWN_CHECK_TYPES else ERROR
-    return ERROR
+            return crash.group(1).split(".")[-1]
+    return None
 
 
 def own_test_results(

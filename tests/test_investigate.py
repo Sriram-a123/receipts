@@ -214,3 +214,36 @@ def test_each_file_that_cannot_load_is_checked_on_the_old_code_by_itself():
     assert verdicts["tests/test_new_break.py"] == CAUSED_CANNOT_START
     assert verdicts["tests/test_old_break.py"] != CAUSED_CANNOT_START
     assert asked == ["tests/test_old_break.py", "tests/test_new_break.py"]
+
+
+def test_each_rerun_gets_its_measured_time_limit_and_a_stop_is_recorded_in_receipts_own_words(tmp_path):
+    # A stand-in for the box that writes down what it was asked and ends as `timeout` does (exit status 124).
+    import sys
+
+    from receipts.investigate import box_runner
+    from receipts.verdicts import TIME, environment_problem
+
+    asked = tmp_path / "asked.txt"
+    box = [
+        sys.executable,
+        "-c",
+        f"import sys; open({str(asked)!r}, 'w').write(' '.join(sys.argv[1:])); sys.exit(124)",
+    ]
+    run = box_runner(box, tmp_path, tmp_path, {"tests/test_a.py::test_x": 2.0})
+    passed, text = run("tests/test_a.py::test_x")
+    assert "--time-limit 66 " in asked.read_text()  # 60 s to start, plus 3 times its measured 2 s
+    assert passed is False and environment_problem(text) == TIME
+
+
+def test_a_hang_on_the_new_code_only_is_caused_and_on_both_is_the_machine():
+    from receipts.investigate import box_stopped
+    from receipts.verdicts import ALREADY_FAILING
+
+    hung = box_stopped(124, 66.0, 66)
+    failure = {"test": "tests/test_a.py::test_x", "text": "AssertionError", "collection": False}
+    [new_only] = investigate(failures=[failure], run_new=_always(False, hung), run_old=_always(True),
+                             ran_changed_line=set(), history=[])  # fmt: skip
+    [both] = investigate(failures=[failure], run_new=_always(False, hung), run_old=_always(False, hung),
+                         ran_changed_line=set(), history=[])  # fmt: skip
+    assert new_only["verdict"] == CAUSED and both["verdict"] == ENVIRONMENT
+    assert both["verdict"] != ALREADY_FAILING

@@ -11,6 +11,8 @@ WHAT is tested, and WHY
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from receipts.verdicts import (
@@ -95,29 +97,37 @@ def test_which_verdicts_turn_the_mark_red_and_which_the_ai_explains():
     assert give_verdict(Evidence()).turns_mark_red  # undetermined: could not rule the change out
 
 
-@pytest.mark.parametrize(
-    ("line", "name"),
-    [
-        (
-            "ERROR: Could not find a version that satisfies the requirement yarl (from pypi.org)",
-            "the package server could not be reached",
-        ),
-        ("E   MemoryError", "memory ran out"),
-        ("OSError: [Errno 28] No space left on device: '/tmp/x'", "the disk was full"),
-        ("E   Failed: Timeout >120.0s", "the box ran out of time"),
-        # aiohttp's real CI line (tests/fixtures/ci_log/excerpt.log), as pytest-timeout writes it today:
-        (
-            (
-                "FAILED tests/test_connector.py::test_start_tls_connection_returns_none - Failed: Timeout (>120.0s)"
-                " from pytest-timeout."
-            ),
-            "the box ran out of time",
-        ),
-        ("AssertionError: assert 1 == 2", None),
-    ],
-)
-def test_environment_problems_by_name(line, name):
-    assert environment_problem(line) == name
+KINDS = Path(__file__).parent / "fixtures" / "junit_kinds"
+
+
+def test_machine_problems_are_read_from_exact_signals_only():
+    from receipts.investigate import box_stopped, failures_from_report
+    from receipts.verdicts import DISK, MEMORY, TIME
+
+    real = {f["test"].split("::")[-1]: f["text"] for f in failures_from_report(KINDS / "machine.xml")}
+    assert environment_problem(real["test_memory"]) == MEMORY  # pytest's last line: "path:line: MemoryError"
+    assert environment_problem(real["test_disk_full"]) == DISK  # Python's own form: "[Errno 28] ..."
+    # The box's own records, from its exit status and its time (124: `timeout`; 137: killed).
+    assert environment_problem(box_stopped(124, 61.0, 60)) == TIME
+    assert environment_problem(box_stopped(137, 71.0, 60)) == TIME  # killed by `timeout` after its limit
+    assert environment_problem(box_stopped(137, 5.0, 60)) == MEMORY  # killed long before: the memory limit
+    assert box_stopped(1, 5.0, 60) is None  # tests failed: the report says how
+    # Not machine problems: the project's own per-test limit (aiohttp's real CI line, pytest-timeout), a
+    # package server message (installing happens before any test; its failure leaves no result at all), and
+    # an assert. Wording is never read.
+    ci_line = ("FAILED tests/test_connector.py::test_start_tls_connection_returns_none - Failed: Timeout (>120.0s)"
+               " from pytest-timeout.")  # fmt: skip
+    assert environment_problem(ci_line) is None
+    assert environment_problem("ERROR: Could not find a version that satisfies the requirement yarl") is None
+    assert environment_problem(_real_assert()) is None
+
+
+def _real_assert() -> str:
+    from receipts.investigate import failures_from_report
+
+    return next(
+        f["text"] for f in failures_from_report(KINDS / "kinds.xml") if f["test"].endswith("test_assert")
+    )
 
 
 def test_failure_signature_ignores_what_changes_every_time():

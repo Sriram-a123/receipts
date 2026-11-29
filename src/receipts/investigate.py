@@ -53,10 +53,19 @@ from xml.etree import ElementTree
 from coverage import CoverageData
 
 from receipts.box import TIMED_OUT_EXIT, single_run_args
-from receipts.measure import NO_REPORT
+from receipts.measure import NO_REPORT, time_limit
+from receipts.order import SECONDS as ORDER_SECONDS
 from receipts.order import Replay, earlier_in_lane, order_check
 from receipts.record import context_to_node_id, node_id, relative_measured
-from receipts.verdicts import RED_VERDICTS, Evidence, environment_problem, failure_signature, give_verdict
+from receipts.verdicts import (
+    BOX_KILLED,
+    BOX_TIMED_OUT,
+    RED_VERDICTS,
+    Evidence,
+    environment_problem,
+    failure_signature,
+    give_verdict,
+)
 
 NEW_RERUNS = 3
 OLD_RUNS = 2
@@ -158,6 +167,10 @@ def investigate(
             else:
                 new_runs = [run_new(test) for _ in range(NEW_RERUNS)]
                 evidence.new_reruns_passed = [passed for passed, _ in new_runs]
+                # A problem the box itself recorded on every failed rerun (its time limit, its memory) counts.
+                named = {environment_problem(text) for passed, text in new_runs if not passed}
+                if evidence.environment_new is None and len(named) == 1 and None not in named:
+                    evidence.environment_new = named.pop()
                 evidence.box_broke = all(
                     not passed and text.startswith(NO_REPORT) for passed, text in new_runs
                 )
@@ -217,7 +230,23 @@ def investigate(
     return results
 
 
-def box_runner(box_cli: list[str], workdir: Path, report_dir: Path) -> RunOne:
+KILLED_EXIT = (
+    137  # 128 + SIGKILL: the kernel at the box's memory limit, or `timeout --kill-after` after the limit
+)
+
+
+def box_stopped(returncode: int, seconds: float, limit: int) -> str | None:
+    """Receipts' own record of a box run that was stopped, from its exit status and its time; None otherwise."""
+    if returncode == TIMED_OUT_EXIT or (returncode == KILLED_EXIT and seconds >= limit):
+        return f"{BOX_TIMED_OUT} ({limit} s)"
+    if returncode == KILLED_EXIT:
+        return f"{BOX_KILLED} ({seconds:.0f} s of {limit} s)"
+    return None
+
+
+def box_runner(
+    box_cli: list[str], workdir: Path, report_dir: Path, durations: dict[str, float] | None = None
+) -> RunOne:
     """A RunOne that reruns one test alone in a fresh box, through the `receipts box pytest` command.
 
     Each call is a new `docker run` (a fresh container), with no network, no
@@ -229,14 +258,17 @@ def box_runner(box_cli: list[str], workdir: Path, report_dir: Path) -> RunOne:
     def run(test: str) -> tuple[bool, str]:
         counter["n"] += 1
         report = report_dir / f"rerun-{counter['n']}.xml"
-        report.unlink(
-            missing_ok=True
-        )  # an earlier step's report of the same name is never read as this run's
+        report.unlink(missing_ok=True)  # an earlier step's report of this name is never read as this run's
+        limit = time_limit([test], durations or {})  # step 6's rule: measured, never guessed
+        started = time.monotonic()
         done = subprocess.run(
-            [*box_cli, "pytest", "--", *single_run_args(workdir), "-p", "no:cacheprovider",
-             f"--junitxml={report}", test],
+            [*box_cli, "pytest", "--time-limit", str(limit), "--", *single_run_args(workdir), "-p",
+             "no:cacheprovider", f"--junitxml={report}", test],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
+        stopped = box_stopped(done.returncode, time.monotonic() - started, limit)
+        if stopped:
+            return False, stopped
         if not report.exists():
             return False, f"{NO_REPORT}: {(done.stderr or done.stdout)[-400:]}"
         failed = failures_from_report(report)
@@ -255,9 +287,7 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path):
     def run(tests: list[str], time_limit: int) -> dict:
         counter["n"] += 1
         report = report_dir / f"group-{counter['n']}.xml"
-        report.unlink(
-            missing_ok=True
-        )  # an earlier step's report of the same name is never read as this run's
+        report.unlink(missing_ok=True)  # an earlier step's report of this name is never read as this run's
         started = time.monotonic()
         done = subprocess.run(
             [*box_cli, "pytest", "--time-limit", str(time_limit), "--", *single_run_args(workdir),
@@ -265,7 +295,9 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path):
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
         seconds = round(time.monotonic() - started, 1)
-        if done.returncode == TIMED_OUT_EXIT:
+        if box_stopped(
+            done.returncode, seconds, time_limit
+        ):  # the tests did not finish (a planted bug: caught)
             return {"failed": [], "timed_out": True, "texts": {}, "seconds": seconds}
         if not report.exists():  # the box failed: no test result at all, never "they all failed"
             error = (done.stderr or done.stdout)[-500:]
@@ -277,7 +309,9 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path):
     return run
 
 
-def box_replay(box_cli: list[str], workdir: Path, report_dir: Path):
+def box_replay(
+    box_cli: list[str], workdir: Path, report_dir: Path, durations: dict[str, float] | None = None
+):
     """A Replay: run tests in exactly this order in one fresh box (one process), and say if the LAST one failed.
 
     The tests are passed through a file (pytest's "@file"), so 2,000 names fit;
@@ -291,13 +325,13 @@ def box_replay(box_cli: list[str], workdir: Path, report_dir: Path):
         counter["n"] += 1
         names = report_dir / f"replay-{counter['n']}.txt"
         report = report_dir / f"replay-{counter['n']}.xml"
-        report.unlink(
-            missing_ok=True
-        )  # an earlier step's report of the same name is never read as this run's
+        report.unlink(missing_ok=True)  # an earlier step's report of this name is never read as this run's
         names.write_text("".join(f"{t}\n" for t in tests))
+        # Step 6's rule for the time (measured, never guessed), never past the order check's own 10 minutes.
+        limit = min(time_limit(tests, durations or {}), ORDER_SECONDS)
         subprocess.run(
-            [*box_cli, "pytest", "--time-limit", "600", "--", *single_run_args(workdir), "-p", "no:cacheprovider",
-             f"--junitxml={report}", f"@{names}"],
+            [*box_cli, "pytest", "--time-limit", str(limit), "--", *single_run_args(workdir), "-p",
+             "no:cacheprovider", f"--junitxml={report}", f"@{names}"],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
         if not report.exists():

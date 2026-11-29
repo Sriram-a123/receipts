@@ -104,10 +104,12 @@ def real_cases(ci: Path) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Real failures from aiohttp's CI whose cause is known: the same code passed in another run.
 
     A failure on code that also passed elsewhere is never the code's fault: its
-    true verdict is "flaky", or "machine problem" when the error names one of the
-    four problems (receipts.verdicts.environment_problem; in aiohttp's logs,
-    pytest-timeout's "Timeout (>120.0s)"). A failure on code that never passed is
-    left out, because its cause is not known. Returns the cases and the counts.
+    true verdict is "flaky", or "machine problem" when the error shows one of the
+    box's machine problems by an exact signal (receipts.verdicts.environment_problem:
+    a MemoryError, a full disk's error number). aiohttp's own per-test limit
+    (pytest-timeout) is not one of them: such a failure, passing elsewhere, is
+    flaky. A failure on code that never passed is left out, because its cause is
+    not known. Returns the cases and the counts.
     """
     from receipts.verdicts import environment_problem
 

@@ -165,7 +165,9 @@ def test_real_cases_only_where_the_same_code_passed_elsewhere(tmp_path):
     assert counts == {"failed_runs_with_logs": 2, "left_out_cause_unknown": 1}
     assert {c["commit"] for c in cases} == {"a" * 40}
     truths = {c["test"]: c["truth"] for c in cases}
-    assert truths["tests/test_connector.py::test_start_tls_connection_returns_none"] == "machine problem"
+    # aiohttp's own per-test limit (pytest-timeout) fired, and the same code passed in another run: an
+    # intermittent failure, not one of the box's machine problems (receipts.verdicts.environment_problem).
+    assert truths["tests/test_connector.py::test_start_tls_connection_returns_none"] == "flaky"
     assert truths["tests/test_connector.py::test_tcp_connector_uses_provided_local_addr"] == "flaky"
     assert verdict_cases.agrees("machine problem", "environment")
     assert verdict_cases.agrees("machine problem", "flaky, known")

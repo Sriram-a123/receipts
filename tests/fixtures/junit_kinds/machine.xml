@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="2" time="0.027" timestamp="2026-11-29T00:00:00" hostname="redacted"><testcase classname="tests.test_machine" name="test_memory" file="tests/test_machine.py" line="3" time="0.000"><failure message="MemoryError">def test_memory():
+&gt;       raise MemoryError()
+E       MemoryError
+
+tests/test_machine.py:5: MemoryError</failure></testcase><testcase classname="tests.test_machine" name="test_disk_full" file="tests/test_machine.py" line="7" time="0.000"><failure message="OSError: [Errno 28] No space left on device">def test_disk_full():
+&gt;       raise OSError(errno.ENOSPC, "No space left on device")
+E       OSError: [Errno 28] No space left on device
+
+tests/test_machine.py:9: OSError</failure></testcase></testsuite></testsuites>
