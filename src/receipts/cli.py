@@ -39,6 +39,10 @@ WHAT this file does
         that ran each line against each bug, and writes measure.json with the
         gaps and the grade.
 
+    receipts setup [--write]
+        reads the project's own files and proposes .github/receipts.toml, for a
+        person to correct (receipts.setup).
+
     receipts choose --record record/ --base <sha> --head HEAD --out choice/
         (step 3) writes choice/choice.json (the chosen tests with their reasons, or
         "every test") and choice/pytest-args.txt (one pytest target per line, for
@@ -74,7 +78,7 @@ from pathlib import Path
 from receipts.ai.model import ModelError
 from receipts.box import Layout, freeze_command, install_command, pytest_command, python_command, run_box
 from receipts.changes import find_changes
-from receipts.choose import choose_tests
+from receipts.choose import Choice, choose_tests
 from receipts.investigate import (
     box_replay,
     box_runner,
@@ -133,20 +137,53 @@ def _record(args: argparse.Namespace) -> int:
 
 
 def _choose(args: argparse.Namespace) -> int:
-    """Step 3 for the checked-out pull request: read the record, find the changes, choose the tests."""
+    """Step 3 for the checked-out pull request: read the record, find the changes, choose the tests.
+
+    Without a test map (the first run, or the storage was cleared) every test
+    runs and the comment says why (page 02). Any error while choosing also means
+    every test runs, with the error named: choosing must never make a run smaller
+    because of a fault of Receipts' own.
+    """
+    from receipts.changes import folders_of_tests
+    from receipts.settings import LEVELS
+
     settings = load_settings(args.settings)
-    with gzip.open(args.record / "test-map.json.gz", "rt") as handle:
-        test_map = json.load(handle)
+    map_file = args.record / "test-map.json.gz"
+    test_map = None
+    if map_file.exists():
+        with gzip.open(map_file, "rt") as handle:
+            test_map = json.load(handle)
     history_file = args.record / "history.json"
     history = json.loads(history_file.read_text()) if history_file.exists() else []
-    base = args.base or test_map["commit"]
-    changes = find_changes(Path("."), base=base, head=args.head, package_prefix=settings.package_prefix)
-    sources = {path.as_posix(): path.read_text() for path in Path(settings.package_prefix).rglob("*.py")}
-    # Step 10.3: after a recorded miss the choice widens by itself, until a person records a review.
+    base = args.base or (test_map["commit"] if test_map else "HEAD^1")
+    changes = find_changes(
+        Path("."), base=base, head=args.head, package_prefix=settings.package_prefix,
+        run_everything=settings.run_everything, no_tests_read=settings.no_tests_read,
+        test_folders=folders_of_tests(test_map),
+    )  # fmt: skip
+    # Step 10.3: after a recorded miss the choice widens by itself, until a person records a review;
+    # the project's own level of detail (settings [choice]) is the narrowest it may be.
     ledger_file = args.record / "misses.json"
     ledger = json.loads(ledger_file.read_text()) if ledger_file.exists() else []
-    widen = max(args.widen, widen_level(ledger, settings.misses_reviewed_through))
-    choice = choose_tests(changes, test_map, history, sources, always_run=settings.always_run, widen=widen)
+    widen = max(
+        args.widen, LEVELS.index(settings.level), widen_level(ledger, settings.misses_reviewed_through)
+    )
+    if test_map is None:
+        choice = Choice()
+        choice.run_everything("there is no test map yet: the recorder has not run on the main code")
+    else:
+        try:
+            sources = {
+                path.as_posix(): path.read_text() for path in Path(settings.package_prefix).rglob("*.py")
+            }
+            choice = choose_tests(
+                changes, test_map, history, sources, always_run=settings.always_run, widen=widen
+            )
+        except Exception as error:  # noqa: BLE001 - any error while choosing means every test runs (page 02)
+            choice = Choice()
+            choice.run_everything(
+                f"Receipts had an error while choosing ({type(error).__name__}), so every test runs"
+            )
 
     args.out.mkdir(parents=True, exist_ok=True)
     document = {
@@ -162,7 +199,8 @@ def _choose(args: argparse.Namespace) -> int:
              "removed_count": len(f.removed_lines) if f.kind == "code" else 0}
             for f in changes.files
         ],
-        "total_tests_in_map": len(test_map["tests"]) + len(test_map.get("unmapped_tests", [])),
+        "total_tests_in_map": (len(test_map["tests"]) + len(test_map.get("unmapped_tests", []))) if test_map else None,
+        "map_commit": test_map["commit"] if test_map else None,
         "widen_level": widen,
     }  # fmt: skip
     (args.out / "choice.json").write_text(json.dumps(document, indent=1) + "\n")
@@ -790,6 +828,25 @@ def _think(args: argparse.Namespace) -> int:
     return 0
 
 
+def _setup(args: argparse.Namespace) -> int:
+    """Propose .github/receipts.toml from the project's own files; print it, or write it if there is none."""
+    from receipts.setup import propose
+
+    text = propose(args.root)
+    target = args.root / ".github" / "receipts.toml"
+    if not args.write:
+        print(text, end="")
+        return 0
+    if target.exists():
+        print(f"{target} already exists: nothing written (the proposal is printed below)\n")
+        print(text, end="")
+        return 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    print(f"wrote {target}: read every line and correct it before use")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="receipts")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -896,6 +953,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     think.add_argument("--out", type=Path, required=True, help="folder to write think.json into")
     think.set_defaults(handler=_think)
+
+    setup = commands.add_parser("setup", help="propose .github/receipts.toml from the project's own files")
+    setup.add_argument("--root", type=Path, default=Path("."), help="the project's checked-out folder")
+    setup.add_argument("--write", action="store_true", help="write the file (never over an existing one)")
+    setup.set_defaults(handler=_setup)
 
     # `receipts box install | pytest [args...] | freeze --out FILE`
     # The sealed box (receipts.box), configured by the project's .github/receipts.toml.

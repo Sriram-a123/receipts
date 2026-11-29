@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-NO_NOTE_KINDS = {"documentation", "test", "test_data", "shared_setup", "ci_config"}
+NO_NOTE_KINDS = {"no_tests_read", "test", "test_data", "shared_setup"}  # receipts.changes kinds no user sees
 _NUMBER_IN_TEXT = re.compile(r"(#\d+|\b(issue|pull request|PR)\s*#?\d+)", re.IGNORECASE)
 _CODE_NAME = re.compile(r"``([^`]+)``|:(?:py:)?\w+:`~?([^`]+)`")
 
@@ -71,7 +71,7 @@ def type_by_rule(kinds: set[str], interface_diff: dict[str, list[str]], rules: N
             "needed": False,
             "forced_type": None,
             "allowed": [t for t in rules.types if t in rules.contributor_types],
-            "reason": "only documentation, tests or automatic checks changed",
+            "reason": "only tests, or files on the project's no_tests_read list, changed",
         }
     if interface_diff.get("removed"):
         return {"needed": True, "forced_type": "breaking", "allowed": ["breaking"],

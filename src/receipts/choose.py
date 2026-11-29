@@ -16,8 +16,8 @@ WHAT this file does
       shared test setup            -> every test in that folder
       a test file                  -> the tests in it (the file itself)
       a data file that tests read  -> the tests in the same folder
-      dependencies, settings, C code, unknown -> every test
-      documentation, CI configuration (.github/ except receipts.toml) -> none
+      a file on the project's run_everything list, or not recognised -> every test
+      a file on the project's no_tests_read list -> none
     Always added: tests that failed on the main code in the last 50 full runs,
     tests with no entry in the map yet, and the project's own always-run list.
 
@@ -54,20 +54,12 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
-from receipts.changes import (
-    C_CODE,
-    CI_CONFIG,
-    CODE,
-    DEPENDENCIES_OR_SETTINGS,
-    DOCUMENTATION,
-    SHARED_SETUP,
-    TEST,
-    TEST_DATA,
-    UNKNOWN,
-    Changes,
-)
+from receipts.changes import CODE, EVERYTHING, NO_TESTS, OTHER, SHARED_SETUP, TEST, TEST_DATA, Changes
 
-EVERY_TEST_KINDS = {DEPENDENCIES_OR_SETTINGS, C_CODE, UNKNOWN}
+EVERY_TEST_REASONS = {
+    EVERYTHING: "is on the project's run_everything list",
+    OTHER: "is outside the package, the tests and the no_tests_read list, so it can affect anything",
+}
 
 
 @dataclass
@@ -157,10 +149,10 @@ def choose_tests(
 
     for changed in changes.files:
         kind = changed.kind
-        if kind in (DOCUMENTATION, CI_CONFIG):
+        if kind == NO_TESTS:
             continue
-        if kind in EVERY_TEST_KINDS:
-            choice.run_everything(f"{changed.path} ({kind.replace('_', ' ')}) can affect anything")
+        if kind in EVERY_TEST_REASONS:
+            choice.run_everything(f"{changed.path} {EVERY_TEST_REASONS[kind]}")
             continue
         if kind == TEST:
             if changed.status != "D":

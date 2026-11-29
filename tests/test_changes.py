@@ -23,17 +23,17 @@ from pathlib import Path
 import pytest
 
 from receipts.changes import (
-    C_CODE,
-    CI_CONFIG,
     CODE,
-    DEPENDENCIES_OR_SETTINGS,
-    DOCUMENTATION,
+    EVERYTHING,
+    NO_TESTS,
+    OTHER,
     SHARED_SETUP,
     TEST,
     TEST_DATA,
-    UNKNOWN,
     file_kind,
     find_changes,
+    folders_of_tests,
+    matches,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pr_14490_http_parser"
@@ -82,13 +82,13 @@ def test_a_real_aiohttp_change(repo: Path):
         {"aiohttp/http_parser.py": (FIXTURE / "after.py").read_text(), "THREAT_MODEL.md": "new\n"},
         "the change of pull request 14490",
     )
-    changes = find_changes(repo, base=base, head=head, package_prefix="aiohttp/")
+    changes = find_changes(repo, base=base, head=head, package_prefix="aiohttp/", no_tests_read=NO_TESTS_READ)
     by_path = {f.path: f for f in changes.files}
     parser = by_path["aiohttp/http_parser.py"]
     assert parser.kind == CODE
     assert {"_DecompressStage.__init__", "_DecompressStage.decompress"} <= parser.functions
     assert parser.outside_functions is True  # the new constant and the class's __slots__ line
-    assert by_path["THREAT_MODEL.md"].kind == DOCUMENTATION
+    assert by_path["THREAT_MODEL.md"].kind == NO_TESTS
     assert changes.changed_lines_of_code() == len(parser.added_lines) + len(parser.removed_lines) > 0
 
 
@@ -111,6 +111,12 @@ def test_a_new_function_is_reported_as_new(repo: Path):
     assert changed.new_functions == {"fresh"}
 
 
+# aiohttp's own lists, as `receipts setup` proposes them for the copy (.github/receipts.toml).
+RUN_EVERYTHING = ["setup.py", "setup.cfg", "pyproject.toml", "pytest.ini", "requirements/", ".github/receipts.toml",
+                  "Makefile", "MANIFEST.in", ".coveragerc.toml"]  # fmt: skip
+NO_TESTS_READ = ["docs/", "CHANGES/", "*.rst", "*.md", ".github/"]
+
+
 @pytest.mark.parametrize(
     ("path", "kind"),
     [
@@ -119,18 +125,49 @@ def test_a_new_function_is_reported_as_new(repo: Path):
         ("tests/conftest.py", SHARED_SETUP),
         ("tests/autobahn/helpers.py", SHARED_SETUP),
         ("tests/sample.txt", TEST_DATA),
-        ("requirements/test.txt", DEPENDENCIES_OR_SETTINGS),
-        ("setup.py", DEPENDENCIES_OR_SETTINGS),
-        (".github/receipts.toml", DEPENDENCIES_OR_SETTINGS),
-        (".github/workflows/ci-cd.yml", CI_CONFIG),
-        ("aiohttp/_http_parser.pyx", C_CODE),
-        ("vendor/llhttp/src/api.c", C_CODE),
-        ("docs/client.rst", DOCUMENTATION),
-        ("CHANGES/14490.bugfix.rst", DOCUMENTATION),
-        ("README.rst", DOCUMENTATION),
-        ("tools/gen.py", UNKNOWN),
-        ("examples/server.py", UNKNOWN),
+        ("tests/data/notes.rst", TEST_DATA),  # in a folder of tests: tests may read it, whatever its name
+        ("requirements/test.txt", EVERYTHING),
+        ("setup.py", EVERYTHING),
+        (".github/receipts.toml", EVERYTHING),  # run_everything is checked before no_tests_read
+        (".github/workflows/ci-cd.yml", NO_TESTS),
+        ("aiohttp/_http_parser.pyx", OTHER),
+        ("vendor/llhttp/src/api.c", OTHER),
+        ("docs/client.rst", NO_TESTS),
+        ("CHANGES/14490.bugfix.rst", NO_TESTS),
+        ("README.rst", NO_TESTS),
+        ("tools/gen.py", OTHER),
+        ("examples/server.py", OTHER),
     ],
 )
 def test_file_kinds(path: str, kind: str):
-    assert file_kind(path, "aiohttp/") == kind
+    assert file_kind(path, "aiohttp/", run_everything=RUN_EVERYTHING, no_tests_read=NO_TESTS_READ) == kind
+
+
+def test_without_the_projects_lists_anything_unrecognised_runs_every_test():
+    assert file_kind("README.rst", "aiohttp/") == OTHER
+    assert file_kind("setup.py", "aiohttp/") == OTHER
+
+
+def test_patterns_are_read_like_gitignore():
+    assert matches("docs/a/b.rst", "docs/") and matches("x/docs/b.rst", "docs/")
+    assert matches("tests/data/x.json", "tests/data/") and not matches(
+        "other/tests/data/x.json", "tests/data/"
+    )
+    assert matches("deep/README.rst", "*.rst") and not matches("aiohttp/x.py", "*.rst")
+    assert matches(".github/receipts.toml", ".github/receipts.toml") and not matches("a/.github/receipts.toml",
+                                                                                     ".github/receipts.toml")  # fmt: skip
+
+
+def test_folders_of_tests_come_from_the_map():
+    test_map = {"tests": ["aiohttp/tests/test_x.py::test_a", "tests/unit/test_y.py::test_b"],
+                "unmapped_tests": ["tests/test_z.py::test_c"]}  # fmt: skip
+    folders = folders_of_tests(test_map)
+    assert folders == {"aiohttp/tests", "tests/unit", "tests"}
+    assert file_kind("aiohttp/tests/helpers.py", "aiohttp/", test_folders=folders) == SHARED_SETUP
+    assert file_kind("aiohttp/web.py", "aiohttp/", test_folders=folders) == CODE
+    assert folders_of_tests(None) == {"tests"}
+
+
+def test_a_leading_slash_means_top_level_only():
+    assert matches("README.rst", "/*.rst") and not matches("docs/index.rst", "/*.rst")
+    assert matches("tools/gen.py", "tools/*.py") and not matches("tools/sub/gen.py", "tools/*.py")

@@ -2,7 +2,7 @@
 
 WHAT is tested, and WHY
     - The type by rule (page 02, step 8.3): a removed public name forces
-      "breaking", a new one "feature", documentation/tests/CI only need no note,
+      "breaking", a new one "feature", tests and files no test reads only need no note,
       and otherwise the AI may choose only among the user-facing types left.
     - The fixed checks (step 8.5): an unknown type, an issue number in the text,
       and a code name that exists nowhere are each caught.
@@ -40,7 +40,7 @@ def test_type_by_rule():
         type_by_rule({"code"}, {**none, "removed": ["aiohttp.web.X"]}, AIOHTTP)["forced_type"] == "breaking"
     )
     assert type_by_rule({"code"}, {**none, "added": ["aiohttp.web.Y"]}, AIOHTTP)["forced_type"] == "feature"
-    docs = type_by_rule({"documentation", "test"}, none, AIOHTTP)
+    docs = type_by_rule({"no_tests_read", "test"}, none, AIOHTTP)
     assert docs["needed"] is False and set(docs["allowed"]) == {"doc", "contrib", "misc"}
     open_choice = type_by_rule({"code"}, none, AIOHTTP)
     assert open_choice["forced_type"] is None and open_choice["allowed"] == [

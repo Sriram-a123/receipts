@@ -4,8 +4,8 @@ WHAT this file does
     `find_changes(repo, base, head, package_prefix)` compares two commits with
     git and returns, for every changed file:
       - its kind (see `file_kind`): the project's own code, a test, shared test
-        setup, a data file that tests read, dependencies or settings, C code,
-        documentation, or "unknown";
+        setup, a data file that tests read, a file on the project's
+        run_everything list, a file on its no_tests_read list, or "other";
       - for the project's own Python files, the functions the changed lines sit
         in, on both sides: lines added or changed are looked up in the NEW
         version of the file, lines removed in the OLD version, so a deletion is
@@ -28,9 +28,11 @@ WHY this particular way
       for every edit ("hunk").
     - Lines are turned into functions by receipts.code_map, the same rule step 1
       used to build the map, so the names always match.
-    - A file's kind is decided by fixed path rules, checked in a fixed order;
-      anything not recognised is "unknown", which step 3 treats as "could affect
-      anything". Every uncertain case leans towards running more tests.
+    - A file's kind is decided by fixed rules, checked in a fixed order, from
+      pytest's own naming, the folders of tests the test map knows, and the
+      project's own two lists; anything not recognised is "other", which step 3
+      treats as "could affect anything". Every uncertain case leans towards
+      running more tests.
 
 EXAMPLE (page 02's pull request)
     changes = find_changes(Path("."), base="1290e69", head="3f9c2ab", package_prefix="aiohttp/")
@@ -41,6 +43,7 @@ EXAMPLE (page 02's pull request)
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -48,25 +51,45 @@ from pathlib import Path, PurePosixPath
 
 from receipts.code_map import MODULE, enclosing_function, function_spans
 
-# The kinds of file step 3 treats differently.
-CODE = "code"  # the project's own Python code
-TEST = "test"  # a test file
-SHARED_SETUP = "shared_setup"  # conftest.py, or a helper module inside the tests folder
-TEST_DATA = "test_data"  # a non-Python file inside the tests folder (tests read it)
-DEPENDENCIES_OR_SETTINGS = "dependencies_or_settings"
-C_CODE = "c_code"
-DOCUMENTATION = "documentation"
-CI_CONFIG = "ci_config"  # files under .github/ other than Receipts' own settings: no test reads them
-UNKNOWN = "unknown"
+# The kinds of file step 3 treats differently (page 02, 2.4 and 3.1).
+CODE = "code"  # the project's own Python code (under package_prefix)
+TEST = "test"  # a test file (pytest's naming: test_*.py or *_test.py)
+SHARED_SETUP = "shared_setup"  # conftest.py, or any other Python file in a folder of tests
+TEST_DATA = "test_data"  # a non-Python file in a folder of tests (tests read it)
+NO_TESTS = "no_tests_read"  # on the project's no_tests_read list (documentation and the like)
+EVERYTHING = "run_everything"  # on the project's run_everything list (dependencies, test settings)
+OTHER = "other"  # anything not recognised: "could affect anything", so every test runs
 
-_SETTINGS_NAMES = {
-    "setup.py", "setup.cfg", "pyproject.toml", "pytest.ini", "tox.ini", "MANIFEST.in", "Makefile",
-    "noxfile.py",
-}  # fmt: skip
-_C_SUFFIXES = {".c", ".h", ".pyx", ".pxd"}
-_DOC_SUFFIXES = {".rst", ".md", ".txt"}
-_DOC_FOLDERS = ("docs/", "CHANGES/")
-_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+DEFAULT_TEST_FOLDERS = frozenset({"tests"})  # used only when there is no test map to learn them from
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")  # git's "-U0" edit header
+
+
+def matches(path: str, pattern: str) -> bool:
+    """Whether a path matches a settings pattern, read the way .gitignore reads them.
+
+    "docs/" is a folder at any depth; a pattern with a "/" inside or at the start
+    ("tests/data/", ".github/receipts.toml", "/*.rst") is anchored at the top and
+    matched part by part, so "/*.rst" means top-level .rst files only; a pattern
+    without one ("*.lock", "setup.py") matches the file's name anywhere.
+    """
+    anchored = pattern.startswith("/") or "/" in pattern.strip("/")
+    body = pattern.strip("/")
+    if pattern.endswith("/"):
+        return path.startswith(body + "/") if anchored else f"/{body}/" in f"/{path}"
+    if anchored:
+        parts, wanted = path.split("/"), body.split("/")
+        return len(parts) == len(wanted) and all(fnmatch.fnmatchcase(p, w) for p, w in zip(parts, wanted))
+    return fnmatch.fnmatchcase(PurePosixPath(path).name, pattern)
+
+
+def folders_of_tests(test_map: dict | None) -> frozenset[str]:
+    """The folders that hold test files, learned from the tests the map knows (none known: "tests")."""
+    if not test_map:
+        return DEFAULT_TEST_FOLDERS
+    names = list(test_map.get("tests", [])) + list(test_map.get("unmapped_tests", []))
+    folders = {str(PurePosixPath(name.split("::")[0]).parent) for name in names}
+    folders.discard(".")
+    return frozenset(folders) or DEFAULT_TEST_FOLDERS
 
 
 @dataclass
@@ -93,36 +116,47 @@ class Changes:
         return sum(len(f.added_lines) + len(f.removed_lines) for f in self.files if f.kind == CODE)
 
 
-def file_kind(path: str, package_prefix: str) -> str:
-    """The kind of a changed file, by fixed path rules checked in this order."""
+def file_kind(
+    path: str,
+    package_prefix: str,
+    *,
+    run_everything: list[str] | tuple[str, ...] = (),
+    no_tests_read: list[str] | tuple[str, ...] = (),
+    test_folders: frozenset[str] = DEFAULT_TEST_FOLDERS,
+) -> str:
+    """The kind of a changed file, by these rules, in this order (the first that fits wins).
+
+    1. on the project's run_everything list -> every test (checked first, so a
+       project can name any file, even inside its tests, as "can affect anything")
+    2. conftest.py -> shared test setup (pytest's own convention)
+    3. in a folder of tests: test_*.py / *_test.py -> a test; other .py -> shared
+       setup; anything else -> a data file that tests read
+    4. test_*.py / *_test.py anywhere else -> a test (pytest's naming)
+    5. on the project's no_tests_read list -> no test reads it
+    6. a .py file under the package -> the project's own code
+    7. anything else -> "other": could affect anything, so every test runs
+    The two lists are the project's own (proposed by `receipts setup`, corrected
+    by a person), so no file name is guessed by Receipts itself.
+    """
     pure = PurePosixPath(path)
     name, suffix = pure.name, pure.suffix
-    in_tests = path.startswith("tests/") or "/tests/" in path
+    if any(matches(path, pattern) for pattern in run_everything):
+        return EVERYTHING
     if name == "conftest.py":
         return SHARED_SETUP
-    if in_tests:
+    is_test_name = suffix == ".py" and (name.startswith("test_") or name.endswith("_test.py"))
+    parent = str(pure.parent)
+    if any(parent == folder or parent.startswith(folder + "/") for folder in test_folders):
         if suffix != ".py":
             return TEST_DATA
-        if name.startswith("test_") or name.endswith("_test.py"):
-            return TEST
-        return SHARED_SETUP  # a helper module that tests import
-    if suffix in _C_SUFFIXES or path.startswith("vendor/"):
-        return C_CODE
+        return TEST if is_test_name else SHARED_SETUP
+    if is_test_name:
+        return TEST
+    if any(matches(path, pattern) for pattern in no_tests_read):
+        return NO_TESTS
     if path.startswith(package_prefix) and suffix == ".py":
         return CODE
-    # Receipts' own settings decide how the box runs tests, so a change to them can affect anything.
-    # Other files under .github/ (workflows, templates, bot settings) are read by no test: on 28 Nov
-    # 2026 a pull request on the copy of aiohttp ran every test only because workflow files had
-    # changed on the main code since the newest record; none of them can change a test's result.
-    if path == ".github/receipts.toml":
-        return DEPENDENCIES_OR_SETTINGS
-    if path.startswith(".github/"):
-        return CI_CONFIG
-    if name in _SETTINGS_NAMES or path.startswith("requirements/"):
-        return DEPENDENCIES_OR_SETTINGS
-    if path.startswith(_DOC_FOLDERS) or (suffix in _DOC_SUFFIXES and "/" not in path):
-        return DOCUMENTATION
-    return UNKNOWN
+    return OTHER
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -154,7 +188,16 @@ def _function_names(spans_source: str | None) -> set[str]:
     return {span.name for span in function_spans(spans_source)}
 
 
-def find_changes(repo: Path, *, base: str, head: str, package_prefix: str) -> Changes:
+def find_changes(
+    repo: Path,
+    *,
+    base: str,
+    head: str,
+    package_prefix: str,
+    run_everything: list[str] | tuple[str, ...] = (),
+    no_tests_read: list[str] | tuple[str, ...] = (),
+    test_folders: frozenset[str] = DEFAULT_TEST_FOLDERS,
+) -> Changes:
     """Everything step 3 needs to know about what changed between two commits."""
     status_lines = _git(repo, "diff", "--name-status", "-M", base, head).splitlines()
     files: list[ChangedFile] = []
@@ -162,9 +205,9 @@ def find_changes(repo: Path, *, base: str, head: str, package_prefix: str) -> Ch
         parts = status_line.split("\t")
         status = parts[0][0]
         old_path, path = (parts[1], parts[2]) if status in ("R", "C") else (None, parts[1])
-        changed = ChangedFile(
-            path=path, status=status, kind=file_kind(path, package_prefix), old_path=old_path
-        )
+        kind = file_kind(path, package_prefix, run_everything=run_everything, no_tests_read=no_tests_read,
+                         test_folders=test_folders)  # fmt: skip
+        changed = ChangedFile(path=path, status=status, kind=kind, old_path=old_path)
         old_name = old_path or path
         diff_text = _git(repo, "diff", "-U0", "-M", base, head, "--", *({old_name, path}))
         changed.removed_lines, changed.added_lines = _hunk_lines(diff_text)

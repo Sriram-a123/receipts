@@ -96,11 +96,11 @@ def test_a_change_inside_one_function_chooses_only_its_tests():
 @pytest.mark.parametrize(
     ("path", "kind", "everything", "targets"),
     [
-        ("docs/client.rst", "documentation", False, []),
-        ("requirements/test.txt", "dependencies_or_settings", True, []),
-        (".github/workflows/ci-cd.yml", "ci_config", False, []),
-        ("aiohttp/_http_parser.pyx", "c_code", True, []),
-        ("tools/gen.py", "unknown", True, []),
+        ("docs/client.rst", "no_tests_read", False, []),
+        ("requirements/test.txt", "run_everything", True, []),
+        (".github/workflows/ci-cd.yml", "no_tests_read", False, []),
+        ("aiohttp/_http_parser.pyx", "other", True, []),
+        ("tools/gen.py", "other", True, []),
         ("tests/test_web_response.py", "test", False, ["tests/test_web_response.py"]),
         ("tests/conftest.py", "shared_setup", False, ["tests"]),
         ("tests/sample.txt", "test_data", False, ["tests"]),
@@ -119,7 +119,7 @@ def test_always_run_group_with_reasons():
         {"commit": "b", "not_passed": {}},
     ]
     choice = choose_tests(
-        _change("docs/index.rst", "documentation"),
+        _change("docs/index.rst", "no_tests_read"),
         map_with_unmapped,
         history,
         sources={},

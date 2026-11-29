@@ -155,7 +155,7 @@ def test_existing_note_is_checked_instead_of_drafted(tmp_path):
     inputs = _inputs(tmp_path, changed=[
         {"path": "pkg/__init__.py", "kind": "code", "status": "M", "functions": ["fetch_all"],
          "added_lines": [4], "removed_count": 0},
-        {"path": "CHANGES/12.bugfix.rst", "kind": "documentation", "status": "A"},
+        {"path": "CHANGES/12.bugfix.rst", "kind": "no_tests_read", "status": "A"},
     ])  # fmt: skip
     (inputs.new_dir / "CHANGES" / "12.bugfix.rst").write_text("Fixed ``fetch_all``.\n")
     model = StandInModel([{"supported": True, "reason": "matches"}])

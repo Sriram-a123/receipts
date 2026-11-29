@@ -87,7 +87,7 @@ def test_a_made_up_source_is_cut_without_asking():
 
 def test_documentation_only_needs_no_note_and_asks_nothing():
     writer = StandInModel([])
-    result = write_note(writer, StandInModel([]), _facts(), RULES, kinds={"documentation"}, known_names=KNOWN,
+    result = write_note(writer, StandInModel([]), _facts(), RULES, kinds={"no_tests_read"}, known_names=KNOWN,
                         project_root=None, issue_number="1")  # fmt: skip
     assert result["status"] == "not needed" and writer.questions == []
 

@@ -121,3 +121,74 @@ contributor_types = ["doc", "contrib", "misc"]
     assert rules is not None and rules.folder == "CHANGES/" and "deprecation" in rules.types
     with pytest.raises(SettingsError):
         parse_settings(AIOHTTP_SETTINGS + "\n[notes]\ntypes = []\n")
+
+
+def test_every_switch_has_the_designs_default():
+    settings = parse_settings(AIOHTTP_SETTINGS)
+    assert settings.comment_when == "always" and settings.level == "function"
+    assert (
+        settings.parts.tests_for_this_change and settings.parts.release_note and settings.parts.explanations
+    )
+    assert (settings.limits.planted_bugs, settings.limits.size_for_writing) == (40, 400)
+    assert (settings.ai.budget_per_pull_request, settings.ai.rounds, settings.ai.turns) == (2.0, 2, 25)
+    assert settings.ai.writer_model == "claude-opus-5-5" and settings.ai.small_model == "claude-sonnet-5-5"
+    assert settings.start.drafts and settings.start.outsiders and settings.start.label == ""
+
+
+def test_switches_are_read_and_checked_by_name_and_type():
+    # Top-level keys must come before the first [section] in TOML, so they go right after package_prefix.
+    top = 'package_prefix = "aiohttp/"\nrun_everything = ["pyproject.toml", "requirements/"]\nno_tests_read = ["docs/"]'
+    text = (
+        AIOHTTP_SETTINGS.replace('package_prefix = "aiohttp/"', top)
+        + """
+[comment]
+when = "when_needed"
+[parts]
+release_note = false
+[choice]
+level = "file"
+[limits]
+planted_bugs = 10
+[ai]
+budget_per_pull_request = 1
+disclosure = "Written with the help of an AI model."
+[start]
+label = "receipts"
+paths = ["aiohttp/"]
+"""
+    )
+    settings = parse_settings(text)
+    assert settings.comment_when == "when_needed" and settings.parts.release_note is False
+    assert settings.level == "file" and settings.limits.planted_bugs == 10
+    assert settings.ai.budget_per_pull_request == 1.0  # a whole number is accepted for money
+    assert settings.start.paths == ["aiohttp/"] and settings.run_everything == [
+        "pyproject.toml",
+        "requirements/",
+    ]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '[parts]\nrelease_note = "false"\n',  # a string is not a switch
+        "[limits]\nplanted_bugs = 10.5\n",  # a count must be whole
+        "[limits]\nplanted_bugs = -1\n",
+        "[ai]\nrounds = true\n",  # true is not a number
+        '[comment]\nwhen = "sometimes"\n',
+        '[choice]\nlevel = "line"\n',
+        "[start]\nlabels = []\n",  # misspelt key
+        '[notes]\ntypes = ["bugfix"]\nnumbers_in_text = "no"\n',
+        'run_everything = "pyproject.toml"\n',  # a list is required
+    ],
+)
+def test_wrong_switches_are_refused_by_name(extra):
+    text = AIOHTTP_SETTINGS.replace(
+        'package_prefix = "aiohttp/"',
+        'package_prefix = "aiohttp/"\n' + extra
+        if extra.startswith("run_everything")
+        else 'package_prefix = "aiohttp/"',
+    )
+    if not extra.startswith("run_everything"):
+        text += "\n" + extra
+    with pytest.raises(SettingsError):
+        parse_settings(text)
