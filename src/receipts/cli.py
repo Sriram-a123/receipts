@@ -1045,11 +1045,17 @@ def _test_writing(args, settings_file: Path, settings, old_dir: Path, choice: di
     chosen = (
         sorted(folders_of_tests(test_map)) if choice.get("everything") else sorted(choice.get("targets", {}))
     )
+    from receipts.measure import time_limit
+    from receipts.record import read_durations
+
+    chosen_report = args.run_dir / "chosen.xml"
+    chosen_times = read_durations(chosen_report) if chosen_report.exists() else {}
     runner = BoxCandidateRunner(
         box_cli=[*RECEIPTS, "box", "--settings", str(settings_file)],
         new_dir=new_dir,
         old_dir=old_dir,
         chosen_targets=chosen,
+        together_seconds=time_limit(sorted(chosen_times), chosen_times),
     )
 
     return TestWriting(

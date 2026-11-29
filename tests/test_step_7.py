@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -355,3 +356,47 @@ def test_the_example_tests_are_one_per_changed_function_found_under_a_renamed_fi
     assert [t["test"] for t in found] == [
         "tests/test_core.py::test_parse"
     ]  # the nearest: its name, then shortest
+
+
+def _recording_box(tmp_path: Path, copy: str = "") -> list[str]:
+    """A stand-in for the box: writes down what it was asked (and, if named, the copy file it saw), writes no report."""
+    script = tmp_path / "box.py"
+    script.write_text(
+        "import sys, pathlib\n"
+        f"pathlib.Path({str(tmp_path / 'asked.txt')!r}).write_text(' '.join(sys.argv[1:]))\n"
+        + (f"pathlib.Path({str(tmp_path / 'seen.txt')!r}).write_text(pathlib.Path({copy!r}).read_text())\n" if copy else "")
+    )  # fmt: skip
+    return [sys.executable, str(script)]
+
+
+def test_the_together_run_gets_the_chosen_runs_measured_time(tmp_path):
+    from receipts.ai.write_tests import BoxCandidateRunner
+
+    (tmp_path / "new").mkdir()
+    runner = BoxCandidateRunner(box_cli=_recording_box(tmp_path), new_dir=tmp_path / "new", old_dir=tmp_path,
+                                chosen_targets=["tests/test_core.py"], together_seconds=500)  # fmt: skip
+    runner.together([_candidate("test_a", NONE_TEST)])
+    assert "--time-limit 560 " in (tmp_path / "asked.txt").read_text()  # not a fixed 60 s for a whole run
+
+
+def test_on_the_old_code_the_written_tests_sit_in_the_old_version_of_their_file(tmp_path):
+    from receipts.ai.write_tests import BoxCandidateRunner
+
+    for side, text in (
+        ("new", "from pkg.core import parse, fresh\n"),
+        ("old", "from pkg.core import parse\n"),
+    ):
+        (tmp_path / side / "tests").mkdir(parents=True)
+        (tmp_path / side / "tests" / "test_core.py").write_text(text)
+    candidate = Candidate(name="test_a", source_file="tests/test_core.py", code=NONE_TEST, pins_down="x")
+    copy = str(tmp_path / "old" / candidate.copy_file)
+    runner = BoxCandidateRunner(box_cli=_recording_box(tmp_path, copy), new_dir=tmp_path / "new",
+                                old_dir=tmp_path / "old", chosen_targets=[])  # fmt: skip
+    runner.on_old([candidate])
+    seen = (tmp_path / "seen.txt").read_text()
+    assert (
+        seen.startswith("from pkg.core import parse\n")
+        and "fresh" not in seen
+        and "def test_parse_none" in seen
+    )
+    assert not Path(copy).exists()  # removed afterwards

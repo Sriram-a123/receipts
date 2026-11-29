@@ -36,7 +36,6 @@ import ast
 import gzip
 import json
 import re
-import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -428,20 +427,25 @@ class BoxCandidateRunner:
     new_dir: Path
     old_dir: Path
     chosen_targets: list[str]
+    # The time limit of the run of the chosen tests together with the written ones: step 6's rule (60 s to start,
+    # plus 3 times the measured time) over the chosen run's own test times; each written test adds its allowance.
+    together_seconds: int = SECONDS_PER_BUG
     scratch: str = ".receipts-reruns"
     counter: int = 0
     _new_cache: dict[tuple[str, ...], tuple[dict[str, str | None], dict[str, set[tuple[str, int]]]]] = field(
         default_factory=dict
     )
 
-    def _pytest(self, workdir: Path, tests: list[str], *, coverage: bool = False) -> dict[str, str | None]:
+    def _pytest(
+        self, workdir: Path, tests: list[str], *, coverage: bool = False, seconds: int = SECONDS_PER_BUG
+    ) -> dict[str, str | None]:
         self.counter += 1
         (workdir / self.scratch).mkdir(exist_ok=True)
         report = workdir / self.scratch / f"written-{self.counter}.xml"
         report.unlink(missing_ok=True)  # an earlier report of the same name is never read as this run's
         words = single_run_args(workdir, keep_coverage=coverage)
         done = subprocess.run(
-            [*self.box_cli, "pytest", "--time-limit", str(SECONDS_PER_BUG), "--", *words,
+            [*self.box_cli, "pytest", "--time-limit", str(seconds), "--", *words,
              "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
             cwd=workdir, check=False, capture_output=True, text=True,
         )  # fmt: skip
@@ -479,15 +483,22 @@ class BoxCandidateRunner:
         return self._run_new(candidates)[1]
 
     def on_old(self, candidates: list[Candidate]) -> dict[str, str | None]:
-        """The copy files (the new test file plus the written tests) are put into the old code for this run."""
-        copies = sorted({c.copy_file for c in candidates})
+        """The written tests, run on the old code: each copy file is the OLD version of its test file (empty if
+        the file is new) plus the written tests, so a test file that imports something only the new code has
+        does not stop a written test from loading on the old code. The copies are removed afterwards."""
+        by_copy: dict[str, list[Candidate]] = {}
+        for candidate in candidates:
+            by_copy.setdefault(candidate.copy_file, []).append(candidate)
         try:
-            for copy in copies:
+            for copy, members in by_copy.items():
+                original = self.old_dir / members[0].source_file
+                old_text = original.read_text() if original.is_file() else ""
+                added = "".join(f"\n\n{c.code}" for c in sorted(members, key=lambda c: c.name))
                 (self.old_dir / copy).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self.new_dir / copy, self.old_dir / copy)
+                (self.old_dir / copy).write_text(old_text.rstrip("\n") + "\n" + added)
             return self._by_name(self._pytest(self.old_dir, [c.node_id for c in candidates]))
         finally:
-            for copy in copies:
+            for copy in by_copy:
                 (self.old_dir / copy).unlink(missing_ok=True)
 
     def catches(self, candidates: list[Candidate], gap: dict[str, Any]) -> set[str]:
@@ -512,5 +523,8 @@ class BoxCandidateRunner:
 
     def together(self, candidates: list[Candidate]) -> dict[str, bool]:
         """One run of the chosen tests and the candidates together."""
-        results = self._pytest(self.new_dir, [*self.chosen_targets, *(c.node_id for c in candidates)])
+        seconds = self.together_seconds + SECONDS_PER_BUG * len(candidates)
+        results = self._pytest(
+            self.new_dir, [*self.chosen_targets, *(c.node_id for c in candidates)], seconds=seconds
+        )
         return {c.name: results.get(c.node_id) is None for c in candidates}
