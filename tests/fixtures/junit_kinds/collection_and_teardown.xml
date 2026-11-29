@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="2" failures="1" skipped="0" tests="3" time="0.030" timestamp="2026-11-29T00:00:00" hostname="redacted"><testcase classname="" name="tests.test_broken" file="tests/test_broken.py" time="0.000"><error message="collection failure">ImportError while importing test module '/project/tests/test_broken.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/python/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_broken.py:1: in &lt;module&gt;
+    import not_a_module_anywhere
+E   ModuleNotFoundError: No module named 'not_a_module_anywhere'</error></testcase><testcase classname="tests.test_both" name="test_both" file="tests/test_both.py" line="7" time="0.000"><failure message="assert 1 == 2">broken_teardown = None
+
+    def test_both(broken_teardown):
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+tests/test_both.py:9: AssertionError</failure></testcase><testcase classname="tests.test_both" name="test_both" file="tests/test_both.py" line="7" time="0.000"><error message="failed on teardown with &quot;RuntimeError: teardown broke&quot;">@pytest.fixture
+    def broken_teardown():
+        yield
+&gt;       raise RuntimeError("teardown broke")
+E       RuntimeError: teardown broke
+
+tests/test_both.py:6: RuntimeError</error></testcase></testsuite></testsuites>

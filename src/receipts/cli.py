@@ -384,14 +384,20 @@ def _investigate(args: argparse.Namespace) -> int:
     else:
         print("the old code could not be set up: verdicts that need it will be 'undetermined'")
 
-    old_code_loads = None
-    if run_old and any(f["collection"] for f in failures):
+    loads_on_old = None
+    if run_old:
         from receipts.measure import CANNOT_LOAD, NO_RESULT, outcome_of
 
-        first = next(f for f in failures if f["collection"])
-        passed, text = run_old(first["test"].split("::")[0])
-        # "The tests start on the old code" means they load there: passing or failing, they ran.
-        old_code_loads = passed or outcome_of(text) not in (CANNOT_LOAD, NO_RESULT)
+        loaded: dict[str, bool] = {}
+
+        def loads_on_old(test: str) -> bool:
+            """Whether the failed test's file loads on the old code: passing or failing, its tests ran there.
+            Asked once per file (each file that could not be collected is its own question)."""
+            file = test.split("::")[0]
+            if file not in loaded:
+                passed, text = run_old(file)
+                loaded[file] = passed or outcome_of(text) not in (CANNOT_LOAD, NO_RESULT)
+            return loaded[file]
 
     # Step 4.4's order (from the verbose log of the chosen run), for the order check of 5.1.
     log = args.run_dir / "chosen-log.txt"
@@ -401,7 +407,7 @@ def _investigate(args: argparse.Namespace) -> int:
 
     results = investigate(
         failures=failures, run_new=run_new, run_old=run_old,
-        ran_changed_line=ran_changed, history=history, old_code_loads=old_code_loads,
+        ran_changed_line=ran_changed, history=history, loads_on_old=loads_on_old,
         order=order or None, replay_new=replay_new, replay_old=replay_old,
     )  # fmt: skip
     needs_packages = any(r["verdict"] in ("already failing", "environment") for r in results)

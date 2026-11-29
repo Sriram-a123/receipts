@@ -104,7 +104,7 @@ def test_pytest_arguments_reach_pytest_as_given():
     script = command[-1]
     assert script == (
         ". .venv/bin/activate && pytest -m 'not dev_mode and not autobahn' -o junit_family=xunit1 "
-        "--junitxml=junit.xml tests/test_web_response.py"
+        "--continue-on-collection-errors --junitxml=junit.xml tests/test_web_response.py"
     )
 
 

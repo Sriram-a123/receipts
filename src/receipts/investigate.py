@@ -69,7 +69,7 @@ RunOne = Callable[[str], tuple[bool, str]]
 
 def failures_from_report(report: Path) -> list[dict[str, str]]:
     """The failed tests of a JUnit report: their names and the text of their failure."""
-    failed = []
+    failed: dict[str, dict[str, Any]] = {}
     for testcase in ElementTree.parse(report).iter("testcase"):
         problem = testcase.find("failure")
         if problem is None:
@@ -77,8 +77,12 @@ def failures_from_report(report: Path) -> list[dict[str, str]]:
         if problem is None:
             continue
         text = (problem.get("message") or "") + "\n" + (problem.text or "")
-        failed.append({"test": node_id(testcase), "text": text, "collection": "collection failure" in text})
-    return failed
+        name = node_id(testcase)
+        if name in failed:  # the same test twice (failed, then an error while tearing down): one failure
+            failed[name]["text"] += "\n" + text
+            continue
+        failed[name] = {"test": name, "text": text, "collection": "collection failure" in text}
+    return list(failed.values())
 
 
 def tests_that_ran_lines(
@@ -121,7 +125,7 @@ def investigate(
     run_old: RunOne | None,
     ran_changed_line: set[str],
     history: list[dict[str, Any]],
-    old_code_loads: bool | None = None,
+    loads_on_old: Callable[[str], bool] | None = None,
     order: dict[str, list[str]] | None = None,
     replay_new: Replay | None = None,
     replay_old: Replay | None = None,
@@ -150,7 +154,7 @@ def investigate(
             )
             if failure.get("collection"):
                 evidence.cannot_start_new = True
-                evidence.starts_on_old = bool(old_code_loads)
+                evidence.starts_on_old = bool(loads_on_old(test)) if loads_on_old is not None else False
             else:
                 new_runs = [run_new(test) for _ in range(NEW_RERUNS)]
                 evidence.new_reruns_passed = [passed for passed, _ in new_runs]

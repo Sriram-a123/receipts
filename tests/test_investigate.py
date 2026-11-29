@@ -180,3 +180,37 @@ def test_a_report_left_by_an_earlier_step_is_never_read_as_a_new_runs(tmp_path):
     run = box_runner(["true"], tmp_path, reports)  # a "box" that ends at once and writes nothing
     passed, text = run("tests/test_web_response.py::test_last_modified_timestamp")
     assert passed is False and text.startswith(NO_REPORT)
+
+
+KINDS = Path(__file__).parent / "fixtures" / "junit_kinds"
+
+
+def test_a_file_that_cannot_load_and_a_test_reported_twice_are_read_as_pytest_means_them():
+    # A real report (pytest 9.2): the unloadable file is named by its file, not "file::module"; the test that
+    # failed and then broke while tearing down is one failure with both texts.
+    failures = failures_from_report(KINDS / "collection_and_teardown.xml")
+    assert [(f["test"], f["collection"]) for f in failures] == [
+        ("tests/test_broken.py", True), ("tests/test_both.py::test_both", False)]  # fmt: skip
+    assert "assert 1 == 2" in failures[1]["text"] and "teardown broke" in failures[1]["text"]
+
+
+def test_each_file_that_cannot_load_is_checked_on_the_old_code_by_itself():
+    # Two files fail to import on the new code; only one of them loads on the old code. Before, the first
+    # file's answer was given to every such file.
+    from receipts.verdicts import CAUSED_CANNOT_START
+
+    asked = []
+
+    def loads_on_old(test):
+        asked.append(test)
+        return test == "tests/test_new_break.py"
+
+    results = investigate(
+        failures=[{"test": "tests/test_old_break.py", "text": "collection failure", "collection": True},
+                  {"test": "tests/test_new_break.py", "text": "collection failure", "collection": True}],
+        run_new=_always(False), run_old=_always(True), ran_changed_line=set(), history=[], loads_on_old=loads_on_old,
+    )  # fmt: skip
+    verdicts = {r["test"]: r["verdict"] for r in results}
+    assert verdicts["tests/test_new_break.py"] == CAUSED_CANNOT_START
+    assert verdicts["tests/test_old_break.py"] != CAUSED_CANNOT_START
+    assert asked == ["tests/test_old_break.py", "tests/test_new_break.py"]

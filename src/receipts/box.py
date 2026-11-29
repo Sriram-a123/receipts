@@ -159,7 +159,16 @@ def pytest_command(
     # The JUnit report in pytest's "xunit1" form, whatever the project's settings say: only that form writes
     # each test's file, which Receipts needs to name the test (receipts.record.node_id); pytest's default since
     # version 6 ("xunit2") leaves it out. It changes only the report Receipts asks for.
-    words = ["pytest", *box.pytest_args, "-o", "junit_family=xunit1", *extra_args]
+    # And --continue-on-collection-errors: by default one test file that fails to import stops the whole run,
+    # so the comment would show nothing else; with it, every other test still runs and reports.
+    words = [
+        "pytest",
+        *box.pytest_args,
+        "-o",
+        "junit_family=xunit1",
+        "--continue-on-collection-errors",
+        *extra_args,
+    ]
     if time_limit:
         words = ["timeout", "--kill-after=10", str(time_limit), *words]
     script = ". .venv/bin/activate && " + shlex.join(words)

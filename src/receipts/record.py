@@ -143,11 +143,17 @@ def node_id(testcase: ElementTree.Element) -> str:
         -> "tests/test_web_response.py::test_x"
     A test inside a class has the class at the end of classname:
     classname="tests.test_client.TestSession" -> "tests/test_client.py::TestSession::test_x"
+    A file that failed to import is one entry with an empty classname:
+    classname="" name="tests.test_x" (file="tests/test_x.py" or none) -> "tests/test_x.py"
     """
     file = testcase.get("file", "")
     name = testcase.get("name", "")
-    module = file[:-3].replace("/", ".") if file.endswith(".py") else ""
     classname = testcase.get("classname", "")
+    if not classname and name:
+        # A file that could not even be collected (it failed to import): pytest writes classname="" and the
+        # module's dotted name, "tests.test_x" (with or without the file); its node id is the file itself.
+        return file or name.replace(".", "/") + ".py"
+    module = file[:-3].replace("/", ".") if file.endswith(".py") else ""
     inner = classname[len(module) + 1 :] if module and classname.startswith(module + ".") else ""
     parts = [file] + (inner.split(".") if inner else []) + [name]
     return "::".join(parts)
