@@ -39,6 +39,10 @@ WHAT this file does
         that ran each line against each bug, and writes measure.json with the
         gaps and the grade.
 
+    receipts start --event "$GITHUB_EVENT_PATH" --out receipts-out --github-output "$GITHUB_OUTPUT"
+        (first, on every pull request) whether Receipts runs on it, by the
+        project's [start] settings; writes gate.json and "run=true|false".
+
     receipts setup [--write]
         reads the project's own files and proposes .github/receipts.toml, for a
         person to correct (receipts.setup).
@@ -242,6 +246,10 @@ def _prepare_old_code(base: str, base_dir: Path, settings: Path) -> bool:
 
 def _investigate(args: argparse.Namespace) -> int:
     out = args.run_dir / "investigation.json"
+    if not load_settings(args.settings).parts.failures:
+        out.write_text(json.dumps({"switched_off": True, "failures": []}, indent=1) + "\n")
+        print("step 5 is switched off in the settings ([parts] failures = false)")
+        return 0
     report = args.run_dir / "chosen.xml"
     failures = failures_from_report(report) if report.exists() else []
     if not failures:
@@ -850,6 +858,27 @@ def _think(args: argparse.Namespace) -> int:
     return 0
 
 
+def _start(args: argparse.Namespace) -> int:
+    """Whether Receipts runs on this pull request ([start] settings); writes gate.json and the job's output."""
+    from receipts.start import should_start
+
+    settings = load_settings(args.settings)
+    pull = (json.loads(args.event.read_text()).get("pull_request") or {}) if args.event.exists() else {}
+    base = (pull.get("base") or {}).get("sha", "")
+    diff = subprocess.run(
+        ["git", "diff", "--name-only", base, "HEAD"], capture_output=True, text=True, check=False
+    )
+    changed = diff.stdout.split() if base and diff.returncode == 0 else []
+    run, reason = should_start(settings.start, pull, changed)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "gate.json").write_text(json.dumps({"run": run, "reason": reason}) + "\n")
+    if args.github_output:
+        with Path(args.github_output).open("a") as handle:
+            handle.write(f"run={'true' if run else 'false'}\n")
+    print(f"Receipts {'runs' if run else 'does not run'} on this pull request: {reason}")
+    return 0
+
+
 def _setup(args: argparse.Namespace) -> int:
     """Propose .github/receipts.toml from the project's own files; print it, or write it if there is none."""
     from receipts.setup import propose
@@ -975,6 +1004,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     think.add_argument("--out", type=Path, required=True, help="folder to write think.json into")
     think.set_defaults(handler=_think)
+
+    start = commands.add_parser("start", help="whether Receipts runs on this pull request ([start] settings)")
+    start.add_argument("--settings", type=Path, default=Path(".github/receipts.toml"))
+    start.add_argument("--event", type=Path, required=True, help="the pull request event (GITHUB_EVENT_PATH)")
+    start.add_argument("--out", type=Path, required=True, help="folder to write gate.json into")
+    start.add_argument("--github-output", default="", help="the job's output file (GITHUB_OUTPUT)")
+    start.set_defaults(handler=_start)
 
     setup = commands.add_parser("setup", help="propose .github/receipts.toml from the project's own files")
     setup.add_argument("--root", type=Path, default=Path("."), help="the project's checked-out folder")

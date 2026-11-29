@@ -30,6 +30,11 @@ box checks of 28 Nov 2026 on the copy, compared with aiohttp's own CI)
     - Only the variables named in the project's settings, plus HOME and the
       packaging tool's cache folder, enter the box. Nothing from the runner's
       environment (where GitHub keeps tokens) is passed through.
+    - Page 02's sandbox in full: every folder read-only except the scratch
+      ones (the checkout, the home folder, /tmp); no special powers and no way
+      to gain them; a cap on processes; a memory limit from the machine's own
+      memory. Time: each run that can hang has its own limit (`timeout` inside
+      the box), and every job has GitHub's own time limit.
 
 EXAMPLE
     settings = load_settings(Path(".github/receipts.toml"))
@@ -48,6 +53,15 @@ from pathlib import Path
 from receipts.settings import BoxSettings
 
 CACHE_DIR = "/tmp/uv-cache"  # inside the container, never kept
+# Page 02, "The sandbox, in full": limits on memory, on the number of programs, and on time.
+# Processes and threads: 4096. Basis: each pytest-xdist worker is one process with a few threads, and
+# aiohttp's tests start at most a few helper processes each, so a whole run stays far below; a runaway
+# that keeps starting programs (a "fork bomb") is stopped long before it can harm the machine.
+PIDS_LIMIT = 4096
+# Memory: three quarters of the machine's memory. Basis: GitHub's Linux runners have 16 GB; the rest is
+# left for the runner itself, Docker and the job's own steps, so a test that eats memory fails inside
+# the box (and step 5 names "memory ran out") instead of taking the whole job down.
+MEMORY_SHARE = 0.75
 
 
 @dataclass(frozen=True)
@@ -58,6 +72,7 @@ class Layout:
     gid: int
     home: str
     workdir: str
+    memory_bytes: int | None = None  # the box's memory limit; None where the machine's memory is not known
 
     @classmethod
     def from_runner(cls, workdir: Path | None = None) -> Layout:
@@ -66,7 +81,19 @@ class Layout:
             gid=os.getgid(),
             home=os.environ["HOME"],
             workdir=str((workdir or Path.cwd()).resolve()),
+            memory_bytes=memory_limit(),
         )
+
+
+def memory_limit(meminfo: Path = Path("/proc/meminfo")) -> int | None:
+    """MEMORY_SHARE of the machine's memory, read from Linux's /proc/meminfo; None elsewhere."""
+    try:
+        for line in meminfo.read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(int(line.split()[1]) * 1024 * MEMORY_SHARE)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
 
 
 def _docker_run(box: BoxSettings, layout: Layout, *, network: bool) -> list[str]:
@@ -76,12 +103,23 @@ def _docker_run(box: BoxSettings, layout: Layout, *, network: bool) -> list[str]
         command += ["--network", "none"]
     command += [
         "--user", f"{layout.uid}:{layout.gid}",
+        # Every folder read-only except the scratch ones: the checkout (the one folder whose files the run
+        # must write: .venv, reports, coverage), an empty home folder, and /tmp, both in memory and thrown
+        # away with the container.
+        "--read-only",
         "--tmpfs", f"{layout.home}:uid={layout.uid},gid={layout.gid},mode=0755",
+        "--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777",
         "-v", f"{layout.workdir}:{layout.workdir}",
         "-w", layout.workdir,
+        # An ordinary user with no special powers, who can never gain any (no setuid programs).
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--pids-limit", str(PIDS_LIMIT),
         "-e", f"HOME={layout.home}",
         "-e", f"UV_CACHE_DIR={CACHE_DIR}",
     ]  # fmt: skip
+    if layout.memory_bytes:
+        command += ["--memory", str(layout.memory_bytes), "--memory-swap", str(layout.memory_bytes)]
     for name, value in sorted(box.env.items()):
         command += ["-e", f"{name}={value}"]
     return command

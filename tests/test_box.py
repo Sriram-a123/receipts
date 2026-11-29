@@ -192,3 +192,31 @@ def test_wrong_switches_are_refused_by_name(extra):
         text += "\n" + extra
     with pytest.raises(SettingsError):
         parse_settings(text)
+
+
+def test_the_box_is_read_only_powerless_and_limited():
+    """Page 02's sandbox in full: read-only but for the scratch folders, no powers, process and memory limits."""
+    layout = Layout(uid=1001, gid=118, home="/home/runner", workdir="/home/runner/work/copy/copy",
+                    memory_bytes=12_000_000_000)  # fmt: skip
+    for command in (install_command(parse_settings(AIOHTTP_SETTINGS).box, layout=layout),
+                    pytest_command(parse_settings(AIOHTTP_SETTINGS).box, [], layout=layout)):  # fmt: skip
+        assert "--read-only" in command
+        assert command[command.index("--cap-drop") + 1] == "ALL"
+        assert command[command.index("--security-opt") + 1] == "no-new-privileges"
+        assert command[command.index("--pids-limit") + 1] == "4096"
+        assert (
+            command[command.index("--memory") + 1]
+            == command[command.index("--memory-swap") + 1]
+            == "12000000000"
+        )
+        writable = [command[i + 1].split(":")[0] for i, part in enumerate(command) if part == "--tmpfs"]
+        assert writable == ["/home/runner", "/tmp"]
+
+
+def test_memory_limit_is_three_quarters_of_the_machine(tmp_path):
+    from receipts.box import memory_limit
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:       16374836 kB\nMemFree:  1 kB\n")  # a GitHub Linux runner's 16 GB
+    assert memory_limit(meminfo) == int(16374836 * 1024 * 0.75)
+    assert memory_limit(tmp_path / "missing") is None
