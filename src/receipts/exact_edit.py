@@ -9,9 +9,12 @@ WHAT this file does
       again (delta debugging, a method published in 1999) until the smallest
       set that still makes the test fail is left. A set that cannot even be
       loaded is "unresolved" and is split further.
-    - `find_exact_edit(...)`: first the commit (each commit of the pull request
-      tried in turn, when there are several), then the edit inside it, within a
-      limit of 24 runs; past the limit the answer is "the whole pull request".
+    - `find_exact_edit(...)`: first a check that the test passes with every
+      edit switched off (otherwise the cause is not in these edits, and no edit
+      is named); then the commit, when the pull request has several (found by
+      halving the list of commits, the method of git bisect); then the edit
+      inside it, within a limit of 24 runs in all; past the limit the answer is
+      "the whole pull request".
 
 WHY it exists
     "Caused by this change" is of little help on a pull request with thirty
@@ -21,6 +24,11 @@ WHY it exists
 WHY this particular way
     - Edits are found with Python's own difflib on whole lines, so an edit is
       exactly what a reviewer sees as one changed block.
+    - The commit is found by halving, not by trying each commit in turn: a pull
+      request of 30 commits then costs 5 runs, not up to 29, which leaves the
+      24-run limit to the edits. A commit whose code cannot be loaded stops the
+      halving, and the edits of the whole pull request are searched instead, so
+      no commit is ever named on a guess.
     - Every run goes through the `Outcome` function given by the caller, which
       receives the full text of each file to try (in Receipts: write the files,
       run the one failed test in the sealed box, put the files back), so this
@@ -122,8 +130,9 @@ def find_exact_edit(
     """The commit, then the smallest set of edits inside it, that makes the failed test fail.
 
     files: path -> (old text, new text). commits: the pull request's commits, oldest
-    first, each {"sha": ..., path: that file's text at that commit}; with one commit
-    or none, the commit step is skipped.
+    first, each {"sha": ..., path: that file's text at that commit}. The commit step
+    is used only when there are two or more commits and the last one holds exactly
+    the new texts (otherwise the commits do not lead to the code that was tested).
     """
     runs = 0
 
@@ -138,15 +147,32 @@ def find_exact_edit(
     target = {path: new for path, (_old, new) in files.items()}
     commit_sha = None
     try:
-        if len(commits) > 1:
-            for index, commit in enumerate(commits):
-                state = {path: commit.get(path, base[path]) for path in files}
-                if index == len(commits) - 1 or counted(state) == FAIL:
-                    commit_sha = commit["sha"]
-                    if index > 0:
-                        base = {path: commits[index - 1].get(path, base[path]) for path in files}
-                    target = state
+        # Delta debugging rests on two facts: with every edit made the test fails (the verdict proved it), and
+        # with none made it passes. Check the second first: if the test fails even with all these edits
+        # switched off, the cause lies elsewhere in the pull request (its tests, their setup, other files),
+        # and naming one of these edits would be wrong.
+        if counted(dict(base)) == FAIL:
+            return {"status": "outside these edits", "commit": None, "edits": [], "runs": runs,
+                    "reason": "the test fails even with every edit of the project's code switched off"}  # fmt: skip
+        states = [{path: commit.get(path, base[path]) for path in files} for commit in commits]
+        if len(commits) > 1 and states[-1] == target:
+            # The first commit whose code fails, by halving: the old code passes (checked above) and the last
+            # commit fails (the verdict), so the answer lies between them.
+            low, high, settled = 0, len(commits) - 1, True
+            while low < high:
+                middle = (low + high) // 2
+                result = counted(states[middle])
+                if result == UNRESOLVED:  # that commit's code cannot be loaded: no commit is named on a guess
+                    settled = False
                     break
+                if result == FAIL:
+                    high = middle
+                else:
+                    low = middle + 1
+            if settled:
+                commit_sha = commits[high]["sha"]
+                base = states[high - 1] if high > 0 else base
+                target = states[high]
         edits = [e for path in files for e in edits_between(path, base[path], target[path])]
         if len(edits) <= 1:
             return {

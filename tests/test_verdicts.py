@@ -50,6 +50,13 @@ PASS3 = [True, True, True]
             ENVIRONMENT,
         ),
         (Evidence(box_broke=True), ENVIRONMENT),
+        # Fails on both codes, but only the new one names a machine problem: row 4, "already failing".
+        (
+            Evidence(
+                new_reruns_passed=FAIL3, old_runs_passed=[False, False], environment_new="the disk was full"
+            ),
+            ALREADY_FAILING,
+        ),
         (Evidence(new_reruns_passed=[False, True, True], failed_on_main_runs=4), FLAKY_KNOWN),
         (Evidence(new_reruns_passed=[True, True, False], ran_changed_line=False), FLAKY_NOT_LINKED),
         (Evidence(new_reruns_passed=[True, False, False], ran_changed_line=True), FLAKY_MAY_BE_NEW),

@@ -56,7 +56,7 @@ from receipts.box import TIMED_OUT_EXIT, single_run_args
 from receipts.measure import NO_REPORT
 from receipts.order import Replay, earlier_in_lane, order_check
 from receipts.record import context_to_node_id, node_id, relative_measured
-from receipts.verdicts import Evidence, environment_problem, failure_signature, give_verdict
+from receipts.verdicts import RED_VERDICTS, Evidence, environment_problem, failure_signature, give_verdict
 
 NEW_RERUNS = 3
 OLD_RUNS = 2
@@ -180,6 +180,9 @@ def investigate(
                         "old_runs_passed": evidence.old_runs_passed,
                         "ran_changed_line": evidence.ran_changed_line,
                         "failed_on_main_runs": evidence.failed_on_main_runs,
+                        "history_runs": len(
+                            history
+                        ),  # how many full runs on the main code that count is out of
                         "environment": evidence.environment_new,
                         "cannot_start": evidence.cannot_start_new,
                         **({"order_check": order_checks[test]} if test in order_checks else {}),
@@ -195,8 +198,7 @@ def investigate(
                     {
                         "test": failure["test"],
                         "verdict": group_verdict,
-                        "turns_mark_red": group_verdict in ("undetermined",)
-                        or group_verdict.startswith("caused"),
+                        "turns_mark_red": group_verdict in RED_VERDICTS,
                         "ai_explains": False,
                         "evidence": {"grouped_with": [f["test"] for f in sample]},
                         "failure": failure["text"].strip()[:500],

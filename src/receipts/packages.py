@@ -5,8 +5,10 @@ WHAT this file does
     - `moved(before, after)`: every package whose version changed, appeared or
       disappeared between the last good full run on the main code (step 1.4's
       packages.txt) and this run.
-    - `sentence(...)`: the comment's words, e.g. "package multidict moved from
-      version 6.4.3 to 6.5.0; no file in this pull request changes dependencies".
+    - `describe(drift, by_pull)`: the comment's words, keeping apart what the
+      pull request itself moves (the old and the new code installed today, in
+      the same box) and what moved underneath everyone since the last good full
+      run on the main code (that run's list against the old code today).
 
 WHY it exists
     When a test fails on the old code too, or the verdict is "environment", the
@@ -56,20 +58,30 @@ def moved(before: dict[str, str], after: dict[str, str]) -> list[dict[str, str |
     return changes
 
 
-def sentence(changes: list[dict[str, str | None]], dependencies_changed: bool) -> str:
-    if not changes:
-        return ""
+def _words(change: dict[str, str | None]) -> str:
+    if change["before"] is None:
+        return f"package {change['package']} appeared (version {change['after']})"
+    if change["after"] is None:
+        return f"package {change['package']} disappeared (was version {change['before']})"
+    return f"package {change['package']} moved from version {change['before']} to {change['after']}"
+
+
+def describe(drift: list[dict[str, str | None]], by_pull: list[dict[str, str | None]] | None) -> str:
+    """The comment's words for the two kinds of move, five packages at most for each.
+
+    by_pull: what the pull request itself moves (the old and the new code, both
+    installed today in the same box); None when the old code could not be
+    installed, so a move cannot be put on one side or the other.
+    drift: what moved underneath everyone since the last good full run on the
+    main code (that run's list, against the old code installed today).
+    """
     parts = []
-    for change in changes[:5]:
-        if change["before"] is None:
-            parts.append(f"package {change['package']} appeared (version {change['after']})")
-        elif change["after"] is None:
-            parts.append(f"package {change['package']} disappeared (was version {change['before']})")
-        else:
-            parts.append(
-                f"package {change['package']} moved from version {change['before']} to {change['after']}"
-            )
-    more = f" and {len(changes) - 5} more" if len(changes) > 5 else ""
-    tail = ("this pull request changes dependency files" if dependencies_changed
-            else "no file in this pull request changes dependencies")  # fmt: skip
-    return "; ".join(parts) + more + f"; {tail}"
+    if by_pull:
+        more = f" and {len(by_pull) - 5} more" if len(by_pull) > 5 else ""
+        parts.append("this pull request moves " + "; ".join(_words(c) for c in by_pull[:5]) + more)
+    if drift:
+        more = f" and {len(drift) - 5} more" if len(drift) > 5 else ""
+        source = ("since the last good full run on the main code, " if by_pull is not None
+                  else "since the last good full run on the main code (this pull request or the outside world), ")  # fmt: skip
+        parts.append(source + "; ".join(_words(c) for c in drift[:5]) + more)
+    return "; ".join(parts)

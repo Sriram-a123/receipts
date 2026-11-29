@@ -160,6 +160,18 @@ def _record(args: argparse.Namespace) -> int:
     return 0
 
 
+def _commit_of(ref: str) -> str | None:
+    """The full commit id that a name (HEAD, HEAD^1, a branch, a short id) stands for, or None."""
+    done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], capture_output=True,
+                          text=True, check=False)  # fmt: skip
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+def _merge_base(first: str, second: str) -> str | None:
+    done = subprocess.run(["git", "merge-base", first, second], capture_output=True, text=True, check=False)
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
 def _choose(args: argparse.Namespace) -> int:
     """Step 3 for the checked-out pull request: read the record, find the changes, choose the tests.
 
@@ -179,12 +191,38 @@ def _choose(args: argparse.Namespace) -> int:
             test_map = json.load(handle)
     history_file = args.record / "history.json"
     history = json.loads(history_file.read_text()) if history_file.exists() else []
-    base = args.base or (test_map["commit"] if test_map else "HEAD^1")
-    changes = find_changes(
-        Path("."), base=base, head=args.head, package_prefix=settings.package_prefix,
-        run_everything=settings.run_everything, no_tests_read=settings.no_tests_read,
-        test_folders=folders_of_tests(test_map),
-    )  # fmt: skip
+    head = _commit_of(args.head)
+    if head is None:
+        print(f"error: {args.head} is not a commit of this repository", file=sys.stderr)
+        return 2
+    # The old code (page 02): the main code as it was just before the pull request's change. In the pull
+    # request workflow the checkout is GitHub's trial merge of the pull request into the main code, and the
+    # workflow passes --base HEAD^1, its first parent. Without --base: where the head meets the test map's
+    # commit (git merge-base), or the head's first parent when there is no map.
+    record_commit = test_map["commit"] if test_map else None
+    base = (
+        _commit_of(args.base) if args.base else (_merge_base(record_commit, head) if record_commit else None)
+    )
+    base = base or _commit_of(f"{head}^1")
+    if base is None:
+        print("error: the old code's commit could not be found", file=sys.stderr)
+        return 2
+
+    def changes_from(start: str):
+        return find_changes(Path("."), base=start, head=head, package_prefix=settings.package_prefix,
+                            run_everything=settings.run_everything, no_tests_read=settings.no_tests_read,
+                            test_folders=folders_of_tests(test_map))  # fmt: skip
+
+    # What the pull request itself changes: everything it is judged on (steps 2, 5 to 8 and the comment).
+    changes = changes_from(base)
+    # What changed since the test map was made: the map only knows the code of its own commit, so the tests
+    # are chosen for this, which also covers files changed on the main code since then (a superset).
+    since_map, map_error = changes, None
+    if record_commit and record_commit != base:
+        try:
+            since_map = changes_from(record_commit)
+        except Exception as error:  # noqa: BLE001 - e.g. the map's commit is not in this checkout's history
+            map_error = f"the test map's commit could not be compared with this code ({type(error).__name__})"
     # Step 10.3: after a recorded miss the choice widens by itself, until a person records a review;
     # the project's own level of detail (settings [choice]) is the narrowest it may be.
     ledger_file = args.record / "misses.json"
@@ -195,13 +233,16 @@ def _choose(args: argparse.Namespace) -> int:
     if test_map is None:
         choice = Choice()
         choice.run_everything("there is no test map yet: the recorder has not run on the main code")
+    elif map_error:
+        choice = Choice()
+        choice.run_everything(f"{map_error}, so every test runs")
     else:
         try:
             sources = {
                 path.as_posix(): path.read_text() for path in Path(settings.package_prefix).rglob("*.py")
             }
             choice = choose_tests(
-                changes, test_map, history, sources, always_run=settings.always_run, widen=widen
+                since_map, test_map, history, sources, always_run=settings.always_run, widen=widen
             )
         except Exception as error:  # noqa: BLE001 - any error while choosing means every test runs (page 02)
             choice = Choice()
@@ -210,14 +251,16 @@ def _choose(args: argparse.Namespace) -> int:
             )
 
     args.out.mkdir(parents=True, exist_ok=True)
+    own = {f.path for f in changes.files}
     document = {
-        "base": base,
-        "head": args.head,
+        "base": base,  # the old code: the pull request's own starting point
+        "head": head,
         "everything": choice.everything,
         "reasons_for_everything": choice.reasons_for_everything,
         "targets": {target: reasons for target, reasons in sorted(choice.targets.items())},
         "changed_files": [
-            {"path": f.path, "kind": f.kind, "status": f.status, "functions": sorted(f.functions),
+            {"path": f.path, "old_path": f.old_path, "kind": f.kind, "status": f.status,
+             "functions": sorted(f.functions),
              "outside_functions": f.outside_functions, "new_functions": sorted(f.new_functions),
              "added_lines": f.added_lines if f.kind in ("code", "test") else [],
              "removed_count": len(f.removed_lines) if f.kind == "code" else 0}
@@ -226,6 +269,10 @@ def _choose(args: argparse.Namespace) -> int:
         "total_tests_in_map": (len(test_map["tests"]) + len(test_map.get("unmapped_tests", []))) if test_map else None,
         "full_seconds_on_main": test_map.get("full_seconds") if test_map else None,
         "map_commit": test_map["commit"] if test_map else None,
+        "history_runs": len(history),  # full runs on the main code in step 1's history (50 at most)
+        # Files that differ between the map's commit and the old code (changed on the main code since the
+        # map was made): their tests were chosen too, but the pull request is not judged on them.
+        "changed_since_map": sorted({f.path for f in since_map.files} - own) if since_map is not changes else [],
         "widen_level": widen,
     }  # fmt: skip
     (args.out / "choice.json").write_text(json.dumps(document, indent=1) + "\n")
@@ -294,8 +341,11 @@ def _investigate(args: argparse.Namespace) -> int:
         with gzip.open(map_file, "rt") as handle:
             test_map = json.load(handle)
         for changed in choice["changed_files"]:
+            mapped = (
+                changed.get("old_path") or changed["path"]
+            )  # the map knows a renamed file by its old name
             for function in changed.get("functions", []):
-                for index in test_map["functions"].get(f"{changed['path']}::{function}", []):
+                for index in test_map["functions"].get(f"{mapped}::{function}", []):
                     ran_changed.add(test_map["tests"][index])
     history_file = args.record / "history.json"
     history = json.loads(history_file.read_text()) if history_file.exists() else []
@@ -316,8 +366,12 @@ def _investigate(args: argparse.Namespace) -> int:
 
     old_code_loads = None
     if run_old and any(f["collection"] for f in failures):
+        from receipts.measure import CANNOT_LOAD, NO_RESULT, outcome_of
+
         first = next(f for f in failures if f["collection"])
-        old_code_loads, _ = run_old(first["test"].split("::")[0])
+        passed, text = run_old(first["test"].split("::")[0])
+        # "The tests start on the old code" means they load there: passing or failing, they ran.
+        old_code_loads = passed or outcome_of(text) not in (CANNOT_LOAD, NO_RESULT)
 
     # Step 4.4's order (from the verbose log of the chosen run), for the order check of 5.1.
     log = args.run_dir / "chosen-log.txt"
@@ -330,7 +384,9 @@ def _investigate(args: argparse.Namespace) -> int:
         ran_changed_line=ran_changed, history=history, old_code_loads=old_code_loads,
         order=order or None, replay_new=replay_new, replay_old=replay_old,
     )  # fmt: skip
-    _compare_packages(results, choice, args.record / "packages.txt", args.run_dir / "packages.txt")
+    needs_packages = any(r["verdict"] in ("already failing", "environment") for r in results)
+    old_packages = _freeze(base_dir, settings) if (needs_packages and run_old) else None
+    _compare_packages(results, args.record / "packages.txt", args.run_dir / "packages.txt", old_packages)
     _exact_edits(results, choice, run_new, replay_new, order, new_dir)
     out.write_text(json.dumps({"failures": results}, indent=1) + "\n")
     for result in results:
@@ -338,15 +394,35 @@ def _investigate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _compare_packages(results: list[dict], choice: dict, before_file: Path, after_file: Path) -> None:
-    """5.1: for "already failing" and "environment", name any package that moved since the last good run."""
-    from receipts.packages import moved, parse_freeze, sentence
+def _freeze(code_dir: Path, settings: Path) -> Path | None:
+    """The packages installed in code_dir's box environment (uv pip freeze), or None if it cannot be listed."""
+    target = code_dir / ".receipts-reruns" / "packages.txt"
+    target.parent.mkdir(exist_ok=True)
+    done = subprocess.run(["receipts", "box", "--settings", str(settings), "freeze", "--out", str(target)],
+                          cwd=code_dir, capture_output=True, text=True, check=False)  # fmt: skip
+    return target if done.returncode == 0 and target.exists() else None
 
-    if not (before_file.exists() and after_file.exists()):
+
+def _compare_packages(results: list[dict], record_file: Path, new_file: Path, old_file: Path | None) -> None:
+    """5.1: for "already failing" and "environment", name the packages that moved, and say who moved them.
+
+    The old and the new code, both installed today in the same box, show what the
+    pull request itself moves; the old code today against the last good full run
+    on the main code shows what moved underneath everyone (page 02, 5.1).
+    """
+    from receipts.packages import describe, moved, parse_freeze
+
+    if not new_file.exists():
         return
-    changes = moved(parse_freeze(before_file.read_text()), parse_freeze(after_file.read_text()))
-    dependencies = any(f.get("kind") == "dependencies_or_settings" for f in choice["changed_files"])
-    words = sentence(changes, dependencies)
+    new = parse_freeze(new_file.read_text())
+    record = parse_freeze(record_file.read_text()) if record_file.exists() else None
+    if old_file is not None and old_file.exists():
+        old = parse_freeze(old_file.read_text())
+        words = describe(moved(record, old) if record is not None else [], moved(old, new))
+    elif record is not None:
+        words = describe(moved(record, new), None)
+    else:
+        return
     for result in results:
         if words and result["verdict"] in ("already failing", "environment"):
             result["packages_moved"] = words
@@ -360,22 +436,31 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
     from receipts.verdicts import CAUSED_CANNOT_START, CAUSED_TEST_ORDER, failure_signature
 
     base = choice["base"]
-    paths = [f["path"] for f in choice["changed_files"] if f.get("kind") == "code" and f.get("status") != "D"]
+    code_files = [f for f in choice["changed_files"] if f.get("kind") == "code" and f.get("status") != "D"]
+    paths = [f["path"] for f in code_files]
+    old_paths = {f["path"]: f.get("old_path") or f["path"] for f in code_files}  # a renamed file's old name
 
     def git_text(commit: str, path: str) -> str:
-        done = subprocess.run(
-            ["git", "show", f"{commit}:{path}"], capture_output=True, text=True, check=False
-        )
-        return done.stdout if done.returncode == 0 else ""
+        """The file's text at that commit, under its name or its old name; "" where it did not exist yet."""
+        for name in dict.fromkeys([path, old_paths.get(path, path)]):
+            done = subprocess.run(
+                ["git", "show", f"{commit}:{name}"], capture_output=True, text=True, check=False
+            )
+            if done.returncode == 0:
+                return done.stdout
+        return ""
 
     files = {path: (git_text(base, path), (new_dir / path).read_text()) for path in paths}
-    shas = subprocess.run(
-        ["git", "rev-list", "--reverse", "--first-parent", f"{base}..HEAD"], capture_output=True, text=True,
-        check=False,
-    ).stdout.split()  # fmt: skip
-    commits = (
-        [{"sha": sha, **{p: git_text(sha, p) for p in paths}} for sha in shas] if 1 < len(shas) <= 6 else []
-    )
+    # The pull request's own commits. The checkout is GitHub's trial merge of the pull request into the main
+    # code: its first parent is the old code and its second parent the pull request's last commit. Outside
+    # such a merge, the commits between the old code and the head. find_exact_edit uses them only when the
+    # last one holds exactly the tested code (not so if the main code changed the same files meanwhile).
+    parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"], capture_output=True, text=True,
+                             check=False).stdout.split()  # fmt: skip
+    last = parents[2] if len(parents) == 3 and parents[1] == base else "HEAD"
+    shas = subprocess.run(["git", "rev-list", "--reverse", "--first-parent", f"{base}..{last}"],
+                          capture_output=True, text=True, check=False).stdout.split()  # fmt: skip
+    commits = [{"sha": sha, **{p: git_text(sha, p) for p in paths}} for sha in shas] if len(shas) > 1 else []
 
     def runner_for(result: dict):
         kind = result["verdict"]
@@ -402,25 +487,26 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
 
         return outcome
 
-    from receipts.exact_edit import edits_between
+    import time
 
-    every_edit = [e for path, (old, new) in files.items() for e in edits_between(path, old, new)]
-    if len(every_edit) == 1:  # one edit in the whole pull request: it is the exact edit, with no run needed
-        only = find_exact_edit(files, [], lambda texts: FAIL)
-        for result in results:
-            if result["verdict"].startswith("caused") and result["verdict"] != CAUSED_TEST_ORDER:
-                result["exact_edit"] = {**only, "only_edit": True}
+    from receipts.exact_edit import edits_between
+    from receipts.measure import SECONDS_IN_ALL
+
+    single = len([e for path, (old, new) in files.items() for e in edits_between(path, old, new)]) == 1
+    # One search per group of failures with the same error; all searches together get step 6's budget of
+    # time, on the same basis (never longer than the project's own checks). A group left past it is said so.
+    started = time.monotonic()
     done_groups: dict[tuple[str, str], dict] = {}
     for result in results:
-        if result.get("exact_edit", {}).get("only_edit"):
-            continue
         if not result["verdict"].startswith("caused") or not paths:
             continue
         key = (result["verdict"], failure_signature(result.get("failure", "")))
         if key in done_groups:
             result["exact_edit"] = {"same_as": done_groups[key]["test"]}
             continue
-        if len(done_groups) >= 3:  # at most three groups get the halving; the comment shows the rest as found
+        if time.monotonic() - started > SECONDS_IN_ALL:
+            result["exact_edit"] = {"status": "not searched", "edits": [],
+                                    "reason": f"step 5.3's time ({SECONDS_IN_ALL // 60} minutes in all) was used up"}  # fmt: skip
             continue
         if result["verdict"] == CAUSED_TEST_ORDER:
             found = find_polluter(result["test"], earlier_in_lane(order, result["test"]) or [], replay_new)
@@ -432,6 +518,8 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
                 done_groups[key] = result
                 continue
         result["exact_edit"] = find_exact_edit(files, commits, runner_for(result))
+        if single and result["exact_edit"].get("status") == "found":
+            result["exact_edit"]["only_edit"] = True
         done_groups[key] = result
 
 
@@ -726,7 +814,7 @@ def _misses(args: argparse.Namespace) -> int:
     base_dir = new_dir / ".receipts-old-code"
     run_old = None
     needs_old = any(f for f in full_failures)
-    if needs_old and (base_dir.exists() or _prepare_old_code(choice["base"], base_dir, settings)):
+    if needs_old and _prepare_old_code(choice["base"], base_dir, settings):
         (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
         run_old = box_runner(box_cli, base_dir, base_dir / ".receipts-reruns")
     results = find_misses(full_failures, choice, run_new, run_old)
@@ -739,37 +827,29 @@ def _misses(args: argparse.Namespace) -> int:
 
 
 def _find_merged_run(repo: str, commit: str, folder: Path) -> tuple[int | None, Path | None]:
-    """The pull request merged as this commit, and its last receipts-pr run's files (downloaded into folder)."""
+    """The pull request merged as this commit, and its newest Receipts runs' files (downloaded into folder).
 
-    def gh(*args: str) -> str:
-        done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
-        return done.stdout if done.returncode == 0 else ""
+    The checks' files (receipts-run) come from its receipts-pr run, the AI's
+    (receipts-think, into folder/think) from its receipts-ai run, each the newest
+    finished one for the pull request's last commit (receipts.runs).
+    """
+    from receipts.runs import ARTIFACTS, newest_runs, runs_for
 
-    pulls = json.loads(gh("api", f"repos/{repo}/commits/{commit}/pulls") or "[]")
+    done = subprocess.run(["gh", "api", f"repos/{repo}/commits/{commit}/pulls"], capture_output=True, text=True,
+                          check=False)  # fmt: skip
+    pulls = json.loads(done.stdout or "[]") if done.returncode == 0 else []
     merged = [p for p in pulls if p.get("merged_at")]
     if not merged:
         return None, None
     pull = merged[0]
-    listing = gh(
-        "api", f"repos/{repo}/actions/runs?head_sha={pull['head']['sha']}&event=pull_request&per_page=50"
-    )
-    runs = json.loads(listing or "{}").get("workflow_runs", [])
-    runs = [r for r in runs if r.get("name") == "receipts-pr" and r.get("status") == "completed"]
-    if not runs:
+    found = newest_runs(runs_for(repo, pull["head"]["sha"]))
+    if "pr" not in found:
         return pull["number"], None
     folder.mkdir(parents=True, exist_ok=True)
-    gh("run", "download", str(runs[0]["id"]), "--repo", repo, "-n", "receipts-run", "-D", str(folder))
-    gh(
-        "run",
-        "download",
-        str(runs[0]["id"]),
-        "--repo",
-        repo,
-        "-n",
-        "receipts-think",
-        "-D",
-        str(folder / "think"),
-    )
+    for key, destination in (("pr", folder), ("ai", folder / "think")):
+        if key in found:
+            subprocess.run(["gh", "run", "download", str(found[key]["id"]), "--repo", repo, "-n", ARTIFACTS[key],
+                            "-D", str(destination)], capture_output=True, text=True, check=False)  # fmt: skip
     return pull["number"], folder if (folder / "choice.json").exists() else None
 
 
@@ -1095,7 +1175,9 @@ def main(argv: list[str] | None = None) -> int:
     choose.add_argument(
         "--record", type=Path, required=True, help="folder with test-map.json.gz and history.json"
     )
-    choose.add_argument("--base", help="the mapped main commit (default: the test map's own commit)")
+    choose.add_argument("--base", help="the old code: the main commit the pull request starts from (in the pull "
+                        "request workflow, HEAD^1 of GitHub's trial merge; default: where the head meets the test "
+                        "map's commit)")  # fmt: skip
     choose.add_argument("--head", default="HEAD", help="the pull request's commit")
     choose.add_argument("--widen", type=int, default=0, help="widening after a miss: 0, 1 or 2 (step 10)")
     choose.add_argument("--out", type=Path, required=True, help="folder to write choice.json into")

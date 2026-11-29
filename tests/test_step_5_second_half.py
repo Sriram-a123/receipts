@@ -26,10 +26,10 @@ from pathlib import Path
 
 from receipts.ai.explain import Explainer, evidence_items
 from receipts.ai.model import StandInModel
-from receipts.exact_edit import FAIL, PASS, edits_between, find_exact_edit
+from receipts.exact_edit import FAIL, PASS, UNRESOLVED, edits_between, find_exact_edit, with_edits
 from receipts.memory import remember, seen_elsewhere
 from receipts.order import earlier_in_lane, find_polluter, order_check, read_order
-from receipts.packages import moved, parse_freeze, sentence
+from receipts.packages import moved, parse_freeze
 from receipts.verdicts import Evidence, failure_signature, give_verdict
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -104,8 +104,20 @@ def test_exact_edit_finds_the_one_breaking_edit_in_a_real_file():
 
 def test_exact_edit_past_its_limit_is_the_whole_pull_request():
     old, new = _three_edits()
-    result = find_exact_edit({PATH: (old, new)}, [], lambda texts: FAIL, max_runs=1)
+    # Any edit made fails the test, none made passes: the check with every edit switched off takes the one
+    # allowed run, so the search itself runs past the limit.
+    result = find_exact_edit(
+        {PATH: (old, new)}, [], lambda texts: FAIL if texts[PATH] != old else PASS, max_runs=1
+    )
     assert result["status"] == "the whole pull request"
+
+
+def test_exact_edit_names_no_edit_when_the_test_fails_with_every_edit_switched_off():
+    # The pull request's code edits are not the cause (the test fails on the old code's lines too, for
+    # example because the pull request changed the test or its setup): naming one of them would be wrong.
+    old, new = _three_edits()
+    result = find_exact_edit({PATH: (old, new)}, [], lambda texts: FAIL)
+    assert result["status"] == "outside these edits" and result["edits"] == [] and result["runs"] == 1
 
 
 def test_exact_edit_finds_the_commit_first():
@@ -118,15 +130,126 @@ def test_exact_edit_finds_the_commit_first():
     assert found["commit"] == "c2" and found["edits"][0]["new_lines"] == [269, 269]
 
 
-def test_packages_that_moved_are_named():
-    before = parse_freeze("multidict==6.4.3\nYarl==1.20.0\n-e file:///x/aiohttp\n")
-    after = parse_freeze("multidict==6.5.0\nyarl==1.20.0\nnew_thing==1\n")
-    changes = moved(before, after)
-    assert [c["package"] for c in changes] == ["multidict", "new-thing"]
-    assert sentence(changes, dependencies_changed=False) == (
-        "package multidict moved from version 6.4.3 to 6.5.0; package new-thing appeared (version 1);"
-        " no file in this pull request changes dependencies"
-    )
+def _commits_with_the_breaking_edit_in_c5() -> tuple[str, str, list[dict[str, str]]]:
+    """Eight commits: the two harmless edits early, the breaking one arrives in commit c5."""
+    old, new = _three_edits()
+    edits = edits_between(PATH, old, new)
+    breaking = next(e for e in edits if "is not None" in e.after)
+    harmless = [e for e in edits if e is not breaking]
+
+    def state(*chosen):
+        return with_edits(old, new, {(e.old_start, e.new_start) for e in chosen})
+
+    texts = [state(harmless[0])] * 3 + [state(*harmless)] * 2 + [state(*harmless, breaking)] * 3
+    assert texts[-1] == new
+    return old, new, [{"sha": f"c{i}", PATH: text} for i, text in enumerate(texts)]
+
+
+def _breaks(texts):
+    return FAIL if "utcoffset() is not None" in texts[PATH] else PASS
+
+
+def test_exact_edit_finds_the_commit_by_halving_the_list_of_commits():
+    old, new, commits = _commits_with_the_breaking_edit_in_c5()
+    found = find_exact_edit({PATH: (old, new)}, commits, _breaks)
+    assert found["commit"] == "c5" and found["edits"][0]["new_lines"] == [269, 269]
+    # The switched-off check, then 3 halvings for 8 commits (trying them in turn took 6); commit c5 holds
+    # one edit, so no more runs are needed.
+    assert found["runs"] == 4
+
+
+def test_a_commit_that_cannot_be_loaded_stops_the_halving_and_no_commit_is_named():
+    old, new, commits = _commits_with_the_breaking_edit_in_c5()
+
+    def outcome(texts):
+        return UNRESOLVED if texts[PATH] == commits[3][PATH] else _breaks(texts)
+
+    found = find_exact_edit({PATH: (old, new)}, commits, outcome)
+    assert found["commit"] is None  # the edits of the whole pull request are searched instead
+    assert found["status"] == "found" and found["edits"][0]["new_lines"] == [269, 269]
+
+
+def test_commits_that_do_not_end_in_the_tested_code_are_not_used():
+    # The main code changed the same file after the pull request's last commit (the trial merge holds both),
+    # so the commits do not lead to the code that was tested.
+    old, new = _three_edits()
+    commits = [{"sha": "c1", PATH: old}, {"sha": "c2", PATH: new + "# a later edit on the main code\n"}]
+    found = find_exact_edit({PATH: (old, new)}, commits, _breaks)
+    assert found["commit"] is None and found["edits"][0]["new_lines"] == [269, 269]
+
+
+def test_the_exact_edit_uses_the_pull_requests_own_commits_inside_githubs_trial_merge(tmp_path, monkeypatch):
+    """The checkout is GitHub's trial merge: its first parent is the old code, its second the pull request.
+
+    Before, the commits were read between the old code and the merge itself, which is one commit (the
+    merge), so the commit was never found on a real pull request.
+    """
+    import os
+    import subprocess
+
+    from receipts import cli
+    from receipts.investigate import failures_from_report
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}  # fmt: skip
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True,
+                              env=env).stdout.strip()  # fmt: skip
+
+    def commit(files, message):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    old, new, commits = _commits_with_the_breaking_edit_in_c5()
+    git("init", "-q", "-b", "main")
+    commit({PATH: old, "aiohttp/other.py": "x = 1\n"}, "the main code")
+    git("checkout", "-q", "-b", "feature")
+    shas = []
+    for i, c in enumerate(commits):  # a commit that leaves the file as it was changes a notes file instead
+        unchanged = c[PATH] == (commits[i - 1][PATH] if i else old)
+        shas.append(
+            commit({"notes.txt": f"{i}\n"} if unchanged else {PATH: c[PATH]}, f"pull request commit {i}")
+        )
+    git("checkout", "-q", "main")
+    moved_on = commit({"aiohttp/other.py": "x = 2\n"}, "the main code moves on")
+    git("merge", "-q", "--no-ff", "-m", "trial merge", "feature")
+    monkeypatch.chdir(tmp_path)
+
+    failing_text = failures_from_report(Path(__file__).parent / "fixtures" / "junit_kinds" / "kinds.xml")[0][
+        "text"
+    ]
+
+    def run_new(test):
+        broken = "utcoffset() is not None" in (tmp_path / PATH).read_text()
+        return (False, failing_text) if broken else (True, None)
+
+    results = [{"test": "tests/test_web_response.py::test_last_modified", "verdict": "caused",
+                "failure": failing_text}]  # fmt: skip
+    choice = {"base": moved_on, "changed_files": [{"path": PATH, "kind": "code", "status": "M"}]}
+    cli._exact_edits(results, choice, run_new, None, {}, tmp_path)
+    found = results[0]["exact_edit"]
+    assert found["commit"] == shas[5] and found["edits"][0]["new_lines"] == [269, 269]
+    assert (tmp_path / PATH).read_text() == new  # every file put back
+
+
+def test_packages_that_moved_are_named_and_put_on_the_right_side():
+    from receipts.packages import describe
+
+    record = parse_freeze("multidict==6.4.3\nYarl==1.20.0\n-e file:///x/aiohttp\n")  # the last good main run
+    old_today = parse_freeze("multidict==6.5.0\nyarl==1.20.0\n")  # the main code, installed today
+    new_today = parse_freeze(
+        "multidict==6.5.0\nyarl==1.20.0\nnew_thing==1\n"
+    )  # the pull request's code, today
+    assert [c["package"] for c in moved(record, new_today)] == ["multidict", "new-thing"]
+    words = describe(moved(record, old_today), moved(old_today, new_today))
+    assert words == ("this pull request moves package new-thing appeared (version 1); since the last good full run"
+                     " on the main code, package multidict moved from version 6.4.3 to 6.5.0")  # fmt: skip
+    assert "(this pull request or the outside world)" in describe(moved(record, new_today), None)
 
 
 def test_failure_memory_counts_other_pull_requests_this_week():

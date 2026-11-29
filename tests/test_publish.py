@@ -286,3 +286,21 @@ def test_mark_is_red_only_for_caused_or_undetermined():
     assert mark_for(run(["flaky, known", "environment"]))[0] == "success"
     assert mark_for(run(["flaky, known", "caused"]))[0] == "failure"
     assert mark_for(run(["undetermined"]))[0] == "failure"
+
+
+def test_counts_say_how_many_full_runs_they_are_out_of(tmp_path):
+    flaky = {"test": "tests/test_x.py::test_y", "verdict": "flaky, known", "failure": "boom",
+             "evidence": {"new_reruns_passed": [False, True, True], "failed_on_main_runs": 2, "history_runs": 3}}  # fmt: skip
+    run_dir = _run_dir(tmp_path, BROKEN, [_caused(), flaky])  # a caused failure: the comment's full form
+    body = render(load_run(run_dir), _context())
+    assert "failed in 2 of the last 3 full runs on the main code" in body  # not "of the last 50"
+
+
+def test_files_changed_on_the_main_code_since_the_map_are_named_and_not_put_on_the_author(tmp_path):
+    run_dir = _run_dir(tmp_path, BROKEN, [_caused()], "chosen_seconds=41\n")  # the comment's full form
+    choice = json.loads((run_dir / "choice.json").read_text())
+    choice["changed_since_map"] = ["aiohttp/helpers.py"]
+    (run_dir / "choice.json").write_text(json.dumps(choice))
+    body = render(load_run(run_dir), _context())
+    assert ("1 file(s) changed on the main code since then count as changed too, and their tests ran:"
+            " `aiohttp/helpers.py`. This pull request is not judged on them.") in body  # fmt: skip

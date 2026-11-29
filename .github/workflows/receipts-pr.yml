@@ -88,7 +88,11 @@ jobs:
       - name: Find what changed and choose the tests (steps 2 and 3)
         id: choose
         if: steps.gate.outputs.run == 'true' && steps.reuse.outputs.cache-hit != 'true'
-        run: receipts choose --record record --head HEAD --out receipts-out
+        # The checkout is GitHub's trial merge of the pull request into the main code (refs/pull/N/merge,
+        # the default for pull requests), so its first parent, HEAD^1, is the old code: the main code just
+        # before the pull request's change. The pull request is judged against that, never against the
+        # older commit the test map was made on.
+        run: receipts choose --record record --base HEAD^1 --head HEAD --out receipts-out
 
       - name: Install the test packages in the box (network on, no secrets)
         if: steps.choose.outcome == 'success'

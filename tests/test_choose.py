@@ -39,6 +39,14 @@ GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}  # fmt: skip
 
 
+SMALL_SETTINGS = """package_prefix = "pkg/"
+
+[box]
+image = "ghcr.io/astral-sh/uv@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca"
+install = ["uv pip install -e ."]
+"""
+
+
 def _tests_of(key: str) -> set[str]:
     return {REAL_MAP["tests"][i] for i in REAL_MAP["functions"][key]}
 
@@ -165,3 +173,81 @@ def test_shared_data_in_a_folder_without_tests_chooses_the_folder_above_that_has
     choice = choose_tests(_change("tests/fixtures/data/sample.bin", TEST_DATA), test_map, history=[], sources={},
                           always_run=[])  # fmt: skip
     assert sorted(choice.targets) == ["tests"]
+
+
+def test_the_pull_request_is_judged_on_its_own_change_while_tests_are_chosen_since_the_map(
+    tmp_path, monkeypatch
+):
+    """The test map was made on an older main commit; the main code moved on before the pull request.
+
+    The old code is the pull request's own starting point (the first parent of GitHub's trial merge), so
+    only its own file is "changed" (what steps 2 and 5 to 8 judge it on); the tests are still chosen for
+    everything since the map's commit, so the file the main code changed has its tests run too.
+    Before, the old code was the map's commit, and the main code's newer edit was put on the author.
+    """
+    from receipts.cli import main
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True,
+                              env=GIT_ENV).stdout.strip()  # fmt: skip
+
+    def commit(files, message):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    mapped = commit({".github/receipts.toml": SMALL_SETTINGS, "pkg/a.py": "def f():\n    return 1\n",
+                     "pkg/b.py": "def g():\n    return 2\n", "tests/test_a.py": "", "tests/test_b.py": ""},
+                    "the main code, recorded")  # fmt: skip
+    started_from = commit({"pkg/b.py": "def g():\n    return 3\n"}, "the main code moves on")
+    git("checkout", "-q", "-b", "feature")
+    commit({"pkg/a.py": "def f():\n    return 10\n"}, "the pull request")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "trial merge", "feature")
+    record = tmp_path / "record"
+    record.mkdir()
+    test_map = {"commit": mapped, "tests": ["tests/test_a.py::test_f", "tests/test_b.py::test_g"],
+                "functions": {"pkg/a.py::f": [0], "pkg/b.py::g": [1]}, "unmapped_tests": []}  # fmt: skip
+    with gzip.open(record / "test-map.json.gz", "wt") as handle:
+        json.dump(test_map, handle)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["choose", "--record", "record", "--base", "HEAD^1", "--head", "HEAD", "--out", "out"]) == 0
+    choice = json.loads((tmp_path / "out" / "choice.json").read_text())
+    assert choice["base"] == started_from and choice["map_commit"] == mapped
+    assert choice["head"] == git("rev-parse", "HEAD")
+    assert [f["path"] for f in choice["changed_files"]] == ["pkg/a.py"]
+    assert choice["changed_since_map"] == ["pkg/b.py"]
+    assert set(choice["targets"]) == {"tests/test_a.py::test_f", "tests/test_b.py::test_g"}
+
+
+def test_a_map_commit_missing_from_the_history_means_every_test_runs(tmp_path, monkeypatch):
+    from receipts.cli import main
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True,
+                              env=GIT_ENV).stdout.strip()  # fmt: skip
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "receipts.toml").write_text(SMALL_SETTINGS)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("def f():\n    return 1\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "one")
+    (tmp_path / "pkg" / "a.py").write_text("def f():\n    return 2\n")
+    git("commit", "-q", "-am", "two")
+    (tmp_path / "record").mkdir()
+    with gzip.open(tmp_path / "record" / "test-map.json.gz", "wt") as handle:
+        json.dump({"commit": "0" * 40, "tests": [], "functions": {}, "unmapped_tests": []}, handle)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["choose", "--record", "record", "--head", "HEAD", "--out", "out"]) == 0
+    choice = json.loads((tmp_path / "out" / "choice.json").read_text())
+    assert choice["everything"] is True
+    assert "could not be compared" in choice["reasons_for_everything"][0]
+    assert [f["path"] for f in choice["changed_files"]] == ["pkg/a.py"]  # still judged on its own change

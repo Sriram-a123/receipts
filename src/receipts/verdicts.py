@@ -93,7 +93,7 @@ class Evidence:
     new_reruns_passed: list[bool] = field(default_factory=list)  # 3 fresh reruns, alone, new code
     old_runs_passed: list[bool] = field(default_factory=list)  # 2 runs, alone, old code
     ran_changed_line: bool = False  # from step 4's coverage of this test
-    failed_on_main_runs: int = 0  # in the last 50 full runs (step 1's history)
+    failed_on_main_runs: int = 0  # in step 1's history (the last full runs on the main code, 50 at most)
     cannot_start_new: bool = False  # the tests could not even be loaded on the new code
     starts_on_old: bool = False  # ... but they load on the old code
     environment_new: str | None = None  # named environment problem seen on the new code
@@ -137,9 +137,13 @@ def give_verdict(evidence: Evidence) -> Verdict:
     # time, while the old code passes, is the change's fault.
     if fails_every_new and passes_old:
         return _verdict(CAUSED, ai_explains=True)
-    if fails_every_new and fails_old and not e.environment_new:
-        return _verdict(ALREADY_FAILING)
-    if e.box_broke or (e.environment_new and e.environment_old == e.environment_new):
+    if fails_every_new and fails_old:
+        # Row 4, except when both codes show the same named machine problem: row 5's "environment" is then
+        # the truer name, and both verdicts mean nothing to do in this pull request (page 02). Failing on both
+        # with different errors stays "already failing", as the table's order says.
+        same_problem = e.environment_new is not None and e.environment_old == e.environment_new
+        return _verdict(ENVIRONMENT if same_problem else ALREADY_FAILING)
+    if e.environment_new and e.environment_old == e.environment_new:
         return _verdict(ENVIRONMENT)
     if any(e.new_reruns_passed):
         if e.failed_on_main_runs > 0:

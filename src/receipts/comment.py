@@ -386,9 +386,16 @@ def _existing_part(run: Any, context: Context) -> list[str]:
                          f" test setup or data.")  # fmt: skip
         always = kinds["always: failed"] + kinds["always: unmapped"] + kinds["always: listed"]
         if always:
-            lines.append(f"- {always:,} always run: {kinds['always: failed']:,} failed on the main code in the last"
-                         f" 50 full runs, {kinds['always: unmapped']:,} have no entry in the map yet,"
+            runs = f"the last {_int(choice['history_runs'])}" if choice.get("history_runs") else "recent"
+            lines.append(f"- {always:,} always run: {kinds['always: failed']:,} failed on the main code in {runs}"
+                         f" full runs, {kinds['always: unmapped']:,} have no entry in the map yet,"
                          f" {kinds['always: listed']:,} are on the project's always-run list.")  # fmt: skip
+        since = choice.get("changed_since_map") or []
+        if since:
+            names = ", ".join(code(path, 100) for path in since[:5]) + (" …" if len(since) > 5 else "")
+            lines.append(f"- The test map was made on an older main commit, so {len(since)} file(s) changed on the"
+                         f" main code since then count as changed too, and their tests ran: {names}. This pull"
+                         " request is not judged on them.")  # fmt: skip
         if total:
             rest = max(0, _int(total) - chosen.total)
             after = (
@@ -445,9 +452,10 @@ def _evidence_line(evidence: dict[str, Any], seen: int) -> str:
             "runs the changed code" if evidence["ran_changed_line"] else "runs none of the changed lines"
         )
     if evidence.get("failed_on_main_runs"):
-        parts.append(
-            f"failed in {_int(evidence['failed_on_main_runs'])} of the last 50 full runs on the main code"
+        out_of = (
+            f" of the last {_int(evidence['history_runs'])}" if evidence.get("history_runs") else " recent"
         )
+        parts.append(f"failed in {_int(evidence['failed_on_main_runs'])}{out_of} full runs on the main code")
     if seen:
         parts.append(f"and on {seen} other pull request(s) this week")
     if evidence.get("environment"):
@@ -487,9 +495,14 @@ def _failure_extras(failure: dict[str, Any], run: Any) -> list[str]:
             commit = f" in commit {code(str(edit['commit'])[:7])}" if edit.get("commit") else ""
             extras.append(f"the exact edit{commit}: {places} (found in {_int(edit.get('runs'))} runs)")
     elif edit.get("status") == "the whole pull request":
-        extras.append(
-            "the exact edit: not narrowed down; more than 24 runs were needed, so it is the whole change"
-        )
+        extras.append(f"the exact edit: not narrowed down ({prose(edit.get('reason', ''), 120)}), so it is the"
+                      " whole change")  # fmt: skip
+    elif edit.get("status") == "outside these edits":
+        extras.append("the exact edit: none of the edits to the project's code; the test fails even with all of"
+                      " them switched off, so the cause is in the pull request's other files (its tests, their"
+                      " setup or data)")  # fmt: skip
+    elif edit.get("status") == "not searched":
+        extras.append(f"the exact edit: not searched ({prose(edit.get('reason', ''), 120)})")
     if failure.get("packages_moved"):
         extras.append(prose(failure["packages_moved"], 400))
     explanations = (run.think or {}).get("explanations", []) if run.think else []
