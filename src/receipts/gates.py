@@ -49,7 +49,7 @@ import difflib
 from dataclasses import dataclass
 from typing import Any
 
-from receipts.measure import outcome_of
+from receipts.measure import CANNOT_LOAD, ERROR, NO_RESULT, OWN_CHECK, PASSES, outcome_of
 
 STABLE_RUNS = 5  # page 02, 7.3: passes in 5 fresh runs out of 5
 
@@ -184,15 +184,15 @@ def decide(
     kept_receipts: list[tuple[bool, frozenset[str]]] = []
     for candidate in sorted(candidates, key=lambda c: (c.round, c.name)):
         run = runs.get(candidate.name, {})
-        new, old = outcome_of(run.get("new", "no result")), outcome_of(run.get("old", "no result"))
+        new, old = outcome_of(run.get("new", NO_RESULT)), outcome_of(run.get("old", NO_RESULT))
         decision: dict[str, Any] = {"new": new, "old": old, "receipt": None, "kept": False}
         problems = clean_problems(candidate, changed_functions)
         stable_runs = run.get("stable", [])
-        if new == "no result":
+        if new == NO_RESULT:
             decision["dropped"] = "the box gave no result for it"
-        elif new == "cannot load":
+        elif new == CANNOT_LOAD:
             decision["dropped"] = "it did not load"
-        elif new != "passes":
+        elif new != PASSES:
             decision["dropped"] = "it fails on the new code"
         elif len(stable_runs) < STABLE_RUNS or not all(stable_runs):
             decision["dropped"] = f"it passed only {sum(stable_runs)} runs out of {STABLE_RUNS}"
@@ -201,7 +201,7 @@ def decide(
         elif problems:
             decision["dropped"] = "; ".join(problems)
         else:
-            change = old == "fails at its own check" and not calls_new_function(candidate, new_functions)
+            change = old == OWN_CHECK and not calls_new_function(candidate, new_functions)
             caught = frozenset(run.get("caught", []))
             if change:
                 decision["receipt"] = "change"
@@ -228,12 +228,18 @@ def _first_line(text: str | None) -> str:
 
 
 def behaviour_rows(candidates: list[Candidate], runs: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
-    """7.4: every proven difference between the old and the new code, from the candidates' runs."""
+    """7.4: every proven difference between the old and the new code, from the candidates' runs.
+
+    Two kinds of proof: it fails at its own check on the old code and passes on
+    the new (a change receipt's evidence); or it passes on the old code and fails
+    on the new, at its check or with an error (the code now behaves
+    differently; page 02: such a test is never deleted or quietly rewritten).
+    """
     rows = []
     for candidate in sorted(candidates, key=lambda c: c.name):
         run = runs.get(candidate.name, {})
-        new, old = outcome_of(run.get("new", "no result")), outcome_of(run.get("old", "no result"))
-        if {new, old} == {"passes", "fails at its own check"}:
+        new, old = outcome_of(run.get("new", NO_RESULT)), outcome_of(run.get("old", NO_RESULT))
+        if (old == OWN_CHECK and new == PASSES) or (old == PASSES and new in (OWN_CHECK, ERROR)):
             rows.append({
                 "test": candidate.name,
                 "pins_down": candidate.pins_down,
@@ -248,21 +254,28 @@ def both_fail(candidates: list[Candidate], runs: dict[str, dict[str, Any]]) -> l
     found = []
     for candidate in candidates:
         run = runs.get(candidate.name, {})
-        old, new = outcome_of(run.get("old", "no result")), outcome_of(run.get("new", "no result"))
-        if old == new == "fails at its own check":
+        old, new = outcome_of(run.get("old", NO_RESULT)), outcome_of(run.get("new", NO_RESULT))
+        if old == new == OWN_CHECK:
             found.append(candidate)
     return found
 
 
-def patch_for(kept: list[Candidate], read_source: Any) -> str:
-    """7.6: the kept tests added to the end of their original test files, as one unified diff."""
+def patch_for(kept: list[Candidate], read_source: Any, *, disclosure: str = "") -> str:
+    """7.6: the kept tests added to the end of their original test files, as one unified diff.
+
+    Where the project asks contributors to say when AI was used (settings [ai]
+    disclosure), its line goes above the added tests, as a comment, in each file.
+    """
     by_file: dict[str, list[Candidate]] = {}
     for candidate in kept:
         by_file.setdefault(candidate.source_file, []).append(candidate)
     chunks = []
     for path in sorted(by_file):
         original = read_source(path) or ""
-        added = "".join(f"\n\n{c.code.strip()}\n" for c in sorted(by_file[path], key=lambda c: c.name))
+        note = (
+            "".join(f"\n\n# {line}" for line in disclosure.strip().splitlines()) if disclosure.strip() else ""
+        )
+        added = note + "".join(f"\n\n{c.code.strip()}\n" for c in sorted(by_file[path], key=lambda c: c.name))
         new = original.rstrip("\n") + "\n" + added
         chunks.extend(
             difflib.unified_diff(

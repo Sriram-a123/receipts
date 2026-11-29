@@ -68,9 +68,10 @@ def test_each_bug_is_in_the_file_while_its_tests_run_and_is_taken_out(tmp_path):
     stale = tmp_path / "aiohttp" / "__pycache__" / "web_response.cpython-313.pyc"
     stale.write_bytes(b"old bytecode")
     bugs, _, _ = plan_planted_bugs({PATH: SOURCE}, {PATH: SETTER_LINES})
-    seen = []
+    seen, limits = [], []
 
-    def run_tests(tests):
+    def run_tests(tests, limit):
+        limits.append(limit)
         text = (tmp_path / PATH).read_text()
         bug = bugs[len(seen)]
         seen.append(text.splitlines()[bug.line - 1].rstrip() == bug.after)
@@ -78,8 +79,9 @@ def test_each_bug_is_in_the_file_while_its_tests_run_and_is_taken_out(tmp_path):
         return {"failed": tests[:1] if bug.line != 279 else [], "timed_out": False}
 
     lines_to_tests = {PATH: {262: {"t1", "t2"}, 269: {"t3"}, 279: {"t4"}}}
-    results = run_planted_bugs(bugs, tmp_path, lines_to_tests, run_tests)
+    results = run_planted_bugs(bugs, tmp_path, lines_to_tests, run_tests, durations={"t1": 2.0, "t2": 1.5})
     assert seen == [True, True, True]
+    assert limits == [71, 60, 60]  # 60 s to start, plus 3 times the tests' measured 3.5 s, rounded up
     assert [r["outcome"] for r in results] == [CAUGHT, CAUGHT, NOT_CAUGHT]
     assert (tmp_path / PATH).read_text() == SOURCE  # put back byte for byte
 
@@ -92,7 +94,7 @@ def test_a_line_no_test_runs_is_not_run_and_the_time_limit_stops_the_rest(tmp_pa
     ticks = iter([0, 1, 1000, 1000])
     results = run_planted_bugs(
         bugs, tmp_path, {PATH: {269: {"t3"}, 279: {"t4"}}},
-        lambda tests: {"failed": [], "timed_out": False},
+        lambda tests, limit: {"failed": [], "timed_out": False},
         seconds_in_all=60, clock=lambda: next(ticks),
     )  # fmt: skip
     assert [r["outcome"] for r in results] == [NOT_RUN_NO_TEST, NOT_CAUGHT, NOT_RUN_LIMIT]
@@ -109,14 +111,34 @@ def test_own_tests_are_found_from_changed_lines_of_test_files():
     assert own_test_ids(changed, lambda path: source) == ["tests/test_x.py::TestNew::test_warns"]
 
 
-def test_own_test_results_and_outcomes():
+KINDS = Path(__file__).parent / "fixtures" / "junit_kinds"
+
+
+def _real_failures() -> dict[str, str]:
+    from receipts.investigate import failures_from_report
+
+    found = {f["test"].split("::")[-1]: f["text"] for f in failures_from_report(KINDS / "kinds.xml")}
+    found["collection"] = failures_from_report(KINDS / "collection.xml")[0]["text"]
+    return found
+
+
+def test_outcomes_are_read_from_pytests_real_reports():
+    real = _real_failures()
     assert outcome_of(None) == "passes"
-    assert outcome_of("AssertionError: assert 1 == 2") == "fails at its own check"
-    assert outcome_of("Failed: DID NOT WARN") == "fails at its own check"
-    assert outcome_of("ImportError: cannot import name 'x'") == "cannot load"
+    assert outcome_of(real["test_assert"]) == "fails at its own check"  # an assert
+    assert (
+        outcome_of(real["test_raises"]) == "fails at its own check"
+    )  # pytest.raises: "Failed: DID NOT RAISE"
+    assert outcome_of(real["test_type_error"]) == "fails with an error"
+    assert outcome_of(real["test_name_error"]) == "fails with an error"
+    assert outcome_of(real["test_setup"]) == "cannot load"  # a fixture broke during setup
+    assert outcome_of(real["collection"]) == "cannot load"  # the file could not be imported
+
+
+def test_own_test_results_and_outcomes():
     results = own_test_results(
         ["t_a", "t_b"], {"t_a": None, "t_b": None},
-        lambda ids: {"t_a": "AssertionError: no warning", "t_b": None},
+        lambda ids: {"t_a": _real_failures()["test_assert"], "t_b": None},
     )  # fmt: skip
     assert results[0]["proof"] == "fails before, passes after"
     assert results[1]["proof"] == ""
@@ -149,7 +171,7 @@ def test_a_failed_box_is_never_counted_as_caught(tmp_path):
     shutil.copyfile(SAMPLE / PATH, tmp_path / PATH)
     bugs, _, _ = plan_planted_bugs({PATH: SOURCE}, {PATH: [269]})
     results = run_planted_bugs(bugs, tmp_path, {PATH: {269: {"t1"}}},
-                               lambda tests: {"failed": [], "timed_out": False, "box_error": "docker: no such image"})  # fmt: skip
+                               lambda tests, limit: {"failed": [], "timed_out": False, "box_error": "docker: no such image"})  # fmt: skip
     assert results[0]["outcome"] == BOX_ERROR and results[0]["caught_by"] == []
     _, grade = gaps_and_grade({PATH: [269]}, {PATH: {269: {"t1"}}}, results, [], {PATH: SOURCE})
     assert (

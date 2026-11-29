@@ -220,9 +220,14 @@ class Explainer:
     test_code: Callable[[str], str]
     prepare: Callable[[], None] | None = None
 
-    def explain(self, evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    def _run_probe(self, code: str, on_new: bool) -> tuple[str, dict[str, list[int]] | None]:
+        """Set up the box on the first call that needs it (never before a model has answered), then run."""
         if self.prepare is not None:
             self.prepare()
+            self.prepare = None
+        return self.probe(code, on_new)
+
+    def explain(self, evidence: dict[str, Any]) -> list[dict[str, Any]]:
         changed = evidence["choice"].get("changed_files", [])
         new_functions = {f for item in changed for f in item.get("new_functions", [])}
         explanations, done = [], {}
@@ -279,7 +284,7 @@ class Explainer:
                 edits, self.read_source, new_functions
             ):
                 return {**result, "status": "no probe possible"}
-            trigger_new, trigger_lines = self.probe(answer["trigger"]["code"], True)
+            trigger_new, trigger_lines = self._run_probe(answer["trigger"]["code"], True)
             pair = pair_problems(answer, code, trigger_lines, edited)
             if pair:
                 feedback = "the pair was not accepted: " + "; ".join(pair)
@@ -287,9 +292,9 @@ class Explainer:
                     return {**result, "status": "not supported", "reason": feedback}
                 continue
             actual = {
-                "trigger": {"old": self.probe(answer["trigger"]["code"], False)[0], "new": trigger_new},
-                "control": {"old": self.probe(answer["control"]["code"], False)[0],
-                            "new": self.probe(answer["control"]["code"], True)[0]},
+                "trigger": {"old": self._run_probe(answer["trigger"]["code"], False)[0], "new": trigger_new},
+                "control": {"old": self._run_probe(answer["control"]["code"], False)[0],
+                            "new": self._run_probe(answer["control"]["code"], True)[0]},
             }  # fmt: skip
             result["calls"] = {name: {"code": answer[name]["code"][:1500], "expected": {k: answer[name][k] for k in
                                ("old", "new")}, "actual": actual[name]} for name in ("trigger", "control")}  # fmt: skip

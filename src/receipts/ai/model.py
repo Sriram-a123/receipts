@@ -18,11 +18,13 @@ WHY this particular way
     - A fixed answer shape (the SDK's output_format with a JSON schema; the
       answer comes back in ResultMessage.structured_output): scripts check the
       answer field by field, so free text never becomes a verdict or a claim.
-    - The model gets no tools at all and reads no settings from disk: every
-      built-in tool is switched off, permission_mode is "dontAsk" (anything not
-      allowed is refused without asking), setting_sources is empty (a pull
-      request cannot plant settings or hooks), and the working folder is an
-      empty temporary folder. One turn, and a spending limit per question.
+    - The model gets no tools at all and reads no settings from disk: an empty
+      tool list switches off every built-in tool (the SDK's own rule, so no list
+      of tool names is kept here to go out of date), permission_mode is
+      "dontAsk" (anything not allowed is refused without asking),
+      setting_sources is empty (a pull request cannot plant settings or hooks),
+      and the working folder is an empty temporary folder. One turn, and a
+      spending limit per question.
     - The material is passed as data inside clearly marked tags, after the
       instructions, so text from a pull request is read as material, never as
       instructions.
@@ -45,12 +47,6 @@ import json
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-
-# Every built-in tool of Claude Code, switched off for questions that need none.
-BUILT_IN_TOOLS = [
-    "Agent", "Bash", "BashOutput", "Edit", "ExitPlanMode", "Glob", "Grep", "KillShell", "NotebookEdit",
-    "Read", "SlashCommand", "TodoWrite", "WebFetch", "WebSearch", "Write",
-]  # fmt: skip
 
 
 class ModelError(RuntimeError):
@@ -124,8 +120,7 @@ class ClaudeModel:
         with tempfile.TemporaryDirectory() as empty_folder:
             options = ClaudeAgentOptions(
                 model=self.model,
-                tools=[],
-                disallowed_tools=BUILT_IN_TOOLS,
+                tools=[],  # the SDK: an empty list switches off every built-in tool of Claude Code
                 permission_mode="dontAsk",
                 setting_sources=[],
                 cwd=empty_folder,

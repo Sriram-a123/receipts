@@ -326,7 +326,7 @@ def _compare_packages(results: list[dict], choice: dict, before_file: Path, afte
 def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: dict, new_dir: Path) -> None:
     """5.3: for each failure caused by the change (one per group of the same error), the exact edit."""
     from receipts.exact_edit import FAIL, PASS, UNRESOLVED, find_exact_edit
-    from receipts.measure import clear_bytecode, outcome_of
+    from receipts.measure import CANNOT_LOAD, NO_RESULT, PASSES, clear_bytecode, outcome_of
     from receipts.order import earlier_in_lane, find_polluter
     from receipts.verdicts import CAUSED_CANNOT_START, CAUSED_TEST_ORDER, failure_signature
 
@@ -360,10 +360,12 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
                 if kind == CAUSED_TEST_ORDER:
                     return FAIL if replay_new([result["polluter"], result["test"]]) else PASS
                 passed, text = run_new(result["test"])
-                state = "passes" if passed else outcome_of(text)
+                state = PASSES if passed else outcome_of(text)
+                if state == NO_RESULT:  # the box failed: this combination tells nothing
+                    return UNRESOLVED
                 if kind == CAUSED_CANNOT_START:
-                    return FAIL if state == "cannot load" else PASS
-                return {"passes": PASS, "cannot load": UNRESOLVED}.get(state, FAIL)
+                    return FAIL if state == CANNOT_LOAD else PASS
+                return {PASSES: PASS, CANNOT_LOAD: UNRESOLVED}.get(state, FAIL)
             finally:
                 for path, text in originals.items():
                     (new_dir / path).write_text(text)
@@ -502,17 +504,25 @@ def _measure(args: argparse.Namespace) -> int:
     """Step 6 in the run job (no AI): the pull request's own tests on the old and new code, then planted bugs."""
     from receipts.measure import (
         NOT_RUN_LIMIT,
-        SECONDS_PER_BUG,
         gaps_and_grade,
         own_test_ids,
         own_test_results,
         plan_planted_bugs,
         run_planted_bugs,
         runners_by_line,
+        time_limit,
     )
+    from receipts.record import read_durations
 
     out = args.run_dir / "measure.json"
+    project = load_settings(args.settings)
+    if not project.parts.tests_for_this_change:
+        out.write_text(json.dumps({"switched_off": True}) + "\n")
+        print("step 6 is switched off in the settings ([parts] tests_for_this_change = false)")
+        return 0
     choice = json.loads((args.run_dir / "choice.json").read_text())
+    chosen_report = args.run_dir / "chosen.xml"
+    durations = read_durations(chosen_report) if chosen_report.exists() else {}
     workdir = Path.cwd()
     changed_lines = {
         f["path"]: f["added_lines"]
@@ -546,8 +556,8 @@ def _measure(args: argparse.Namespace) -> int:
             (base_dir / ".receipts-reruns").mkdir(exist_ok=True)
             report = base_dir / ".receipts-reruns" / "own-tests-old.xml"
             subprocess.run(
-                [*box_cli, "pytest", "--time-limit", str(SECONDS_PER_BUG), "--", "--no-cov", "-n", "0",
-                 "-p", "no:cacheprovider", f"--junitxml={report}", *ids],
+                [*box_cli, "pytest", "--time-limit", str(time_limit(ids, durations)), "--", "--no-cov", "-n",
+                 "0", "-p", "no:cacheprovider", f"--junitxml={report}", *ids],
                 cwd=base_dir, check=False, capture_output=True, text=True,
             )  # fmt: skip
             return _results_by_test(report, ids)
@@ -561,10 +571,10 @@ def _measure(args: argparse.Namespace) -> int:
     own = own_test_results(own_ids, _results_by_test(args.run_dir / "chosen.xml", own_ids), run_on_old)
 
     # 6.2 and 6.3: planted bugs in the changed lines, each run against the tests that ran its line.
-    bugs, candidates, sampled = plan_planted_bugs(sources, changed_lines)
+    bugs, candidates, sampled = plan_planted_bugs(sources, changed_lines, project.limits.planted_bugs)
     lines = runners_by_line(args.run_dir / "chosen.coverage", changed_lines)
-    run_new = box_tests_runner(box_cli, workdir, reruns, time_limit=SECONDS_PER_BUG)
-    planted = run_planted_bugs(bugs, workdir, lines, run_new)
+    run_new = box_tests_runner(box_cli, workdir, reruns)
+    planted = run_planted_bugs(bugs, workdir, lines, run_new, durations=durations)
     sampled = sampled or any(p["outcome"] == NOT_RUN_LIMIT for p in planted)
     gaps, grade = gaps_and_grade(changed_lines, lines, planted, own, sources)
     result = {
@@ -661,10 +671,10 @@ def _ledger(args: argparse.Namespace) -> int:
     return 0
 
 
-SMALL_MODEL = "claude-sonnet-5-5"  # page 02: every small call (the note, its checks, claims, explanations)
-WRITER_MODEL = "claude-opus-5-5"  # page 02: the test-writing agent of step 7.2
-AI_BUDGET_USD = 2.0  # page 02: the hard limit for one pull request, by default
-DAILY_LIMIT_USD = 10.0  # page 02: a limit for each day, for all pull requests together
+# One small call (a claim list, a sentence check, an explanation) may spend at most this much. Basis: such a
+# call reads at most about 30,000 tokens and writes about 2,000; at Claude Sonnet 5.5's list price ($2 and $10
+# per million, page 02) that is about $0.08, so $0.50 stops only a call that has gone wrong.
+SMALL_CALL_USD = 0.5
 
 
 def _fetch_issue(repo: str, number: str) -> str:
@@ -729,7 +739,7 @@ def _explainer(args, settings_file: Path, old_dir: Path, choice: dict, small, pr
     )
 
 
-def _test_writing(args, settings_file: Path, old_dir: Path, choice: dict, small, budget, prepare):
+def _test_writing(args, settings_file: Path, settings, old_dir: Path, choice: dict, small, budget, prepare):
     """Step 7's parts, with the agent and the box runs; the box is set up only if tests are written."""
     from receipts.ai.agent import ClaudeAgent
     from receipts.ai.workspace import Runner
@@ -748,7 +758,13 @@ def _test_writing(args, settings_file: Path, old_dir: Path, choice: dict, small,
         new_dir=new_dir,
         record_dir=args.record if args.record and args.record.exists() else None,
         small_model=small,
-        agent=ClaudeAgent(model=WRITER_MODEL, budget=budget, allow_real_calls=args.real_calls),
+        agent=ClaudeAgent(
+            model=settings.ai.writer_model,
+            budget=budget,
+            allow_real_calls=args.real_calls,
+            max_turns=settings.ai.turns,
+        ),
+        disclosure=settings.ai.disclosure,
         runner=Runner(
             on_new=runner.on_new, on_old=runner.on_old, lines_run=runner.lines_run, catches=runner.catches
         ),
@@ -794,12 +810,18 @@ def _think(args: argparse.Namespace) -> int:
     from receipts.memory import spent_today
 
     spend = json.loads(args.spend_file.read_text()) if args.spend_file and args.spend_file.exists() else {}
-    left_today = max(0.0, args.daily_limit - spent_today(spend, date.today().isoformat()))
+    daily = args.daily_limit if args.daily_limit is not None else settings.ai.budget_per_day
+    per_pull = args.budget if args.budget is not None else settings.ai.budget_per_pull_request
+    left_today = max(0.0, daily - spent_today(spend, date.today().isoformat()))
     if args.real_calls and left_today <= 0:
-        return stop(f"today's AI limit of ${args.daily_limit:.2f} for all pull requests is reached")
-    budget = Budget(limit_usd=min(args.budget, left_today))
+        return stop(f"today's AI limit of ${daily:.2f} for all pull requests is reached")
+    budget = Budget(limit_usd=min(per_pull, left_today))
+    # One small call may spend at most SMALL_CALL_USD (it is also held to what is left of the budget).
     small = ClaudeModel(
-        model=SMALL_MODEL, max_budget_usd=0.5, allow_real_calls=args.real_calls, budget=budget
+        model=settings.ai.small_model,
+        max_budget_usd=SMALL_CALL_USD,
+        allow_real_calls=args.real_calls,
+        budget=budget,
     )
     inputs = JobInputs(
         run_dir=args.run_dir,
@@ -812,7 +834,7 @@ def _think(args: argparse.Namespace) -> int:
         issue_number=issue_number,
     )
     prepare = _box_ready(settings_file, old_dir)
-    writing = _test_writing(args, settings_file, old_dir, choice, small, budget, prepare)
+    writing = _test_writing(args, settings_file, settings, old_dir, choice, small, budget, prepare)
     explainer = _explainer(args, settings_file, old_dir, choice, small, prepare)
     parts = JobParts(
         small_model=small,
@@ -942,14 +964,14 @@ def main(argv: list[str] | None = None) -> int:
     think.add_argument("--event", type=Path, required=True, help="the pull request event (GITHUB_EVENT_PATH)")
     think.add_argument("--repo", default="", help="owner/name, to read the linked issue")
     think.add_argument(
-        "--budget", type=float, default=AI_BUDGET_USD, help="dollars this pull request may spend"
+        "--budget", type=float, help="dollars this pull request may spend (default: settings [ai])"
     )
     think.add_argument("--real-calls", action="store_true", help="allow real model calls (off by default)")
     think.add_argument(
         "--spend-file", type=Path, help="the day's AI spend so far (spend.json, from the publisher)"
     )
     think.add_argument(
-        "--daily-limit", type=float, default=DAILY_LIMIT_USD, help="dollars per day, all pull requests"
+        "--daily-limit", type=float, help="dollars per day, all pull requests (default: settings [ai])"
     )
     think.add_argument("--out", type=Path, required=True, help="folder to write think.json into")
     think.set_defaults(handler=_think)

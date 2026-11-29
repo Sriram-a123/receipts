@@ -160,6 +160,23 @@ def read_junit(junit_file: Path) -> dict[str, str]:
     return results
 
 
+def read_durations(junit_file: Path) -> dict[str, float]:
+    """Each test's time in seconds, as pytest wrote it into the JUnit file (page 02, 1.3: how long each took).
+
+    Parametrised variants are added up under their test's name, the way step 6
+    names the tests it runs.
+    """
+    durations: dict[str, float] = {}
+    for testcase in ElementTree.parse(junit_file).iter("testcase"):
+        try:
+            seconds = float(testcase.get("time") or 0.0)
+        except ValueError:
+            continue
+        name = node_id(testcase)
+        durations[name] = durations.get(name, 0.0) + seconds
+    return durations
+
+
 def add_to_history(history: list[dict[str, Any]], run: dict[str, Any]) -> list[dict[str, Any]]:
     """Add one full run to the history and keep only the newest 50.
 

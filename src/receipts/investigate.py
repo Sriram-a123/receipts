@@ -227,14 +227,14 @@ def box_runner(box_cli: list[str], workdir: Path, report_dir: Path) -> RunOne:
     return run
 
 
-def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path, *, time_limit: int):
-    """Run several tests together in one fresh box (no coverage, no parallel workers, with a time limit).
+def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path):
+    """Run several tests together in one fresh box (no coverage, no parallel workers, within a time limit).
 
     Returns, for each call: {"failed": [node ids], "timed_out": bool, "texts": {node id: failure text}}.
     """
     counter = {"n": 0}
 
-    def run(tests: list[str]) -> dict:
+    def run(tests: list[str], time_limit: int) -> dict:
         counter["n"] += 1
         report = report_dir / f"group-{counter['n']}.xml"
         started = time.monotonic()

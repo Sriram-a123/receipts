@@ -21,6 +21,7 @@ WHAT is tested, and WHY
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,12 @@ pytest.importorskip("claude_agent_sdk")
 from receipts.ai.agent import ClaudeAgent, StandInAgent, mcp_tools
 from receipts.ai.write_tests import TestWriting, list_claims
 
+
+def own(message: str) -> str:
+    """A failure at the test's own check, in the shape pytest reports it (see tests/fixtures/junit_kinds)."""
+    return f"{message}\ntests/test_core.py:2: AssertionError"
+
+
 CORE = "def parse(text):\n    if text is None:\n        return ''\n    return text.strip()\n"
 EXISTING = "from pkg.core import parse\n\n\ndef test_parse_strips():\n    assert parse(' a ') == 'a'\n"
 GAPS = [
@@ -43,10 +50,13 @@ GAPS = [
 
 
 def _project(root: Path) -> Path:
+    """A tiny project in git; .venv is untracked, as on a real runner, so the agent can never read it."""
     (root / "pkg").mkdir()
     (root / "pkg" / "core.py").write_text(CORE)
     (root / "tests").mkdir()
     (root / "tests" / "test_core.py").write_text(EXISTING)
+    for command in (["init", "-q"], ["add", "pkg", "tests"]):
+        subprocess.run(["git", "-C", str(root), *command], check=True, capture_output=True)
     (root / ".venv").mkdir()
     (root / ".venv" / "secret.py").write_text("TOKEN = 1\n")
     return root
@@ -125,13 +135,18 @@ def test_the_four_gates():
     runs = {
         "test_a": {
             "new": None,
-            "old": "AssertionError: assert None == ''",
+            "old": own("AssertionError: assert None == ''"),
             "stable": [True] * 5,
             "together": True,
         },
-        "test_b": {"new": None, "old": "AssertionError", "stable": [True] * 4 + [False], "together": True},
-        "test_c": {"new": None, "old": "AssertionError", "stable": [True] * 5, "together": True},
-        "test_d": {"new": None, "old": "AssertionError: x", "stable": [True] * 5, "together": True},
+        "test_b": {
+            "new": None,
+            "old": own("AssertionError"),
+            "stable": [True] * 4 + [False],
+            "together": True,
+        },
+        "test_c": {"new": None, "old": own("AssertionError"), "stable": [True] * 5, "together": True},
+        "test_d": {"new": None, "old": own("AssertionError: x"), "stable": [True] * 5, "together": True},
         "test_e": {"new": None, "old": None, "stable": [True] * 5, "together": True},
     }
     decided = decide(
@@ -146,7 +161,7 @@ def test_the_four_gates():
 
 def test_a_test_of_a_brand_new_function_needs_a_guard_receipt():
     new = _candidate("test_n", "def test_n():\n    assert parse_all([]) == []\n")
-    runs = {"test_n": {"new": None, "old": "AssertionError", "stable": [True] * 5, "together": True}}
+    runs = {"test_n": {"new": None, "old": own("AssertionError"), "stable": [True] * 5, "together": True}}
     decided = decide([new], runs, changed_functions={"parse_all"}, new_functions={"parse_all"})
     assert not decided["test_n"]["kept"]
     runs["test_n"]["caught"] = ["g1"]
@@ -215,8 +230,8 @@ def test_a_full_round_keeps_a_proven_test_and_asks_about_an_unmentioned_change(t
         ("add_test", {"file": "tests/test_core.py", "code": other, "pins_down": "Blank text is kept.", "target": "g1"}),
         ("check", {}),
     ]])  # fmt: skip
-    runner = _runner({"test_parse_none": (None, "AssertionError: assert None == ''"),
-                      "test_parse_spaces": ("AssertionError: assert '' == ' '", None)})  # fmt: skip
+    runner = _runner({"test_parse_none": (None, own("AssertionError: assert None == ''")),
+                      "test_parse_spaces": (own("AssertionError: assert '' == ' '"), None)})  # fmt: skip
     small = [
         {"claims": [{"claim": "parse(None) returns ''", "sentence": "parse now accepts None and returns ''."}]},
         {"rows": [{"row": 1, "said": True, "sentence": "parse now accepts None and returns ''."},
@@ -244,7 +259,12 @@ def test_a_test_failing_on_both_versions_becomes_one_question_only_after_the_scr
     )
     agent = StandInAgent([[add, ("check", {})], [add, ("check", {})]])
     runner = _runner(
-        {"test_parse_none": ("AssertionError: assert '' == 'nothing'", "AssertionError: assert None")}
+        {
+            "test_parse_none": (
+                own("AssertionError: assert '' == 'nothing'"),
+                own("AssertionError: assert None"),
+            )
+        }
     )
     small = [
         {
@@ -268,3 +288,10 @@ def test_a_test_failing_on_both_versions_becomes_one_question_only_after_the_scr
         )
     ]
     assert second["kept"] == []
+
+
+def test_the_projects_ai_line_goes_above_the_suggested_tests():
+    patch = patch_for([_candidate("test_a", "def test_a():\n    assert parse(None) == ''\n")],
+                      lambda path: EXISTING, disclosure="Written with the help of an AI model.")  # fmt: skip
+    added = [line for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
+    assert added[added.index("+# Written with the help of an AI model.") + 2] == "+def test_a():"

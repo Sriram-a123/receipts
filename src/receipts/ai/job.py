@@ -160,17 +160,21 @@ def gather_evidence(inputs: JobInputs) -> dict[str, Any]:
     }
 
 
-def writing_wanted(evidence: dict[str, Any]) -> tuple[bool, str]:
+def writing_wanted(
+    evidence: dict[str, Any], size_limit: int = MAX_CHANGED_LINES_FOR_TESTS
+) -> tuple[bool, str]:
     """Page 02's conditions for step 7 (the author's right to write is checked by the workflow)."""
     measure = evidence.get("measure")
+    if measure is not None and measure.get("switched_off"):
+        return False, "steps 6 and 7 are switched off in the settings"
     if measure is None:
         return False, "step 6 did not run, so there are no gaps to write tests for"
     if evidence["caused"]:
         return False, "a test fails because of this change: that failure comes first, and the writing waits"
-    if evidence["changed_lines_of_code"] > MAX_CHANGED_LINES_FOR_TESTS:
-        return False, (
-            f"the pull request changes {evidence['changed_lines_of_code']} lines of code,"
-            f" more than {MAX_CHANGED_LINES_FOR_TESTS}"
+    if evidence["changed_lines_of_code"] > size_limit:
+        return (
+            False,
+            f"the pull request changes {evidence['changed_lines_of_code']} lines of code, more than {size_limit}",
         )
     if not measure.get("gaps"):
         return False, "step 6 found no gaps"
@@ -226,16 +230,18 @@ def _guarded(name: str, action: Callable[[], Any], fallback: Callable[[str], Any
 def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     """The five step functions the flow runs, bound to this pull request."""
 
+    parts_on = inputs.settings.parts
+
     def fetch_evidence(state: dict[str, Any]) -> dict[str, Any]:
         evidence = gather_evidence(inputs)
-        wanted, reason = writing_wanted(evidence)
+        wanted, reason = writing_wanted(evidence, inputs.settings.limits.size_for_writing)
         evidence["writing_wanted"], evidence["tests_reason"] = wanted, reason
         gaps = len(evidence["measure"]["gaps"]) if wanted else 0
         return {"evidence": evidence, "gaps_left": gaps, "budget_left": parts.budget.left()}
 
     def explain_failures(state: dict[str, Any]) -> dict[str, Any]:
         evidence = state["evidence"]
-        if not evidence["failures"]:
+        if not evidence["failures"] or not parts_on.explanations or not parts_on.failures:
             return {"explanations": []}
         explanations = _guarded(
             "explaining failures",
@@ -269,6 +275,13 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
         return update
 
     def write_note_step(state: dict[str, Any]) -> dict[str, Any]:
+        if not parts_on.release_note:
+            return {
+                "note": {
+                    "status": "switched off",
+                    "reason": "the release note is switched off in the settings",
+                }
+            }
         table = state.get("writing", {}).get("table", [])
         note = _guarded(
             "the release note",
@@ -292,7 +305,9 @@ def run_ai_job(inputs: JobInputs, parts: JobParts, *, real_calls: bool) -> dict[
 
     from receipts.ai.flow import build_flow
 
-    flow = build_flow(build_steps(inputs, parts), checkpointer=InMemorySaver())
+    flow = build_flow(
+        build_steps(inputs, parts), checkpointer=InMemorySaver(), max_rounds=inputs.settings.ai.rounds
+    )
     thread = {"configurable": {"thread_id": f"pull-{inputs.pull.get('number')}"}}
     state = flow.invoke({"round": 0}, config=thread)
     evidence = state.get("evidence", {})

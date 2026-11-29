@@ -12,8 +12,8 @@ WHAT this file does
 
 WHY this particular way (page 02, "The lock on the AI agent")
     - All of Claude Code's built-in tools are removed (`tools=[]` switches them
-      off; the disallowed list names them as well), so the five tools here are
-      its only powers. There is no command line.
+      all off, by the SDK's own rule), so the five tools here are its only
+      powers. There is no command line.
     - permission_mode "dontAsk": anything not allowed is refused without asking
       anyone; setting_sources is empty, so no settings, hooks or instructions
       are loaded from any folder; the working folder is an empty temporary one,
@@ -34,7 +34,7 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from receipts.ai.model import BUILT_IN_TOOLS, Budget, ModelError, build_prompt
+from receipts.ai.model import Budget, ModelError, build_prompt
 from receipts.ai.workspace import Workspace
 
 SERVER = "receipts"
@@ -135,10 +135,9 @@ class ClaudeAgent:
             options = ClaudeAgentOptions(
                 model=self.model,
                 system_prompt=SYSTEM,
-                tools=[],
-                allowed_tools=ALLOWED_TOOLS,
-                disallowed_tools=BUILT_IN_TOOLS,
-                permission_mode="dontAsk",
+                tools=[],  # every built-in tool of Claude Code off (the SDK's rule for an empty list)
+                allowed_tools=ALLOWED_TOOLS,  # only the five tools of the "receipts" MCP server
+                permission_mode="dontAsk",  # anything else is refused without asking anyone
                 setting_sources=[],
                 cwd=empty_folder,
                 max_turns=self.max_turns,

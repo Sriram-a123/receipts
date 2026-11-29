@@ -36,7 +36,7 @@ import operator
 from collections.abc import Callable
 from typing import Annotated, Any, TypedDict
 
-MAX_ROUNDS = 2
+MAX_ROUNDS = 2  # page 02, 7.3: one more round at most; a project may change it in settings [ai] rounds
 
 
 class FlowState(TypedDict, total=False):
@@ -56,8 +56,8 @@ class FlowState(TypedDict, total=False):
 Step = Callable[[FlowState], dict[str, Any]]
 
 
-def build_flow(steps: dict[str, Step], *, checkpointer: Any = None) -> Any:
-    """The compiled graph. `steps` holds the five step functions by name."""
+def build_flow(steps: dict[str, Step], *, checkpointer: Any = None, max_rounds: int = MAX_ROUNDS) -> Any:
+    """The compiled graph. `steps` holds the five step functions by name; `max_rounds` is settings [ai] rounds."""
     from langgraph.graph import END, START, StateGraph  # the optional "ai" group
 
     def logged(name: str) -> Step:
@@ -76,7 +76,7 @@ def build_flow(steps: dict[str, Step], *, checkpointer: Any = None) -> Any:
 
     def after_check(state: FlowState) -> str:
         more = state.get("gaps_left", 0) > 0 and state.get("budget_left", 0) > 0
-        return "write_more_tests" if more and state.get("round", 0) < MAX_ROUNDS else "write_note"
+        return "write_more_tests" if more and state.get("round", 0) < max_rounds else "write_note"
 
     graph = StateGraph(FlowState)
     graph.add_node("fetch_evidence", logged("fetch_evidence"))

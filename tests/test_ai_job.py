@@ -169,3 +169,22 @@ def test_linked_issue():
     assert linked_issue("This fixes #5304 and more") == "5304"
     assert linked_issue("Closes: #12") == "12"
     assert linked_issue("See #12 for context") == ""
+
+
+def test_switched_off_parts_ask_the_model_nothing(tmp_path):
+    from dataclasses import replace
+
+    from receipts.settings import Parts
+
+    inputs = _inputs(tmp_path, investigation=[{"test": "t", "verdict": "caused", "ai_explains": True}])
+    inputs.settings = replace(inputs.settings, parts=Parts(release_note=False, explanations=False))
+    model = StandInModel([])  # any question would fail: it has no answer
+    result = run_ai_job(inputs, _parts(model), real_calls=False)
+    assert result["note"]["status"] == "switched off"
+    assert result["explanations"] == [] and model.questions == []
+
+
+def test_size_limit_comes_from_the_settings():
+    base = {"caused": [], "changed_lines_of_code": 50, "measure": {"gaps": [{"line": 1}]}}
+    assert writing_wanted(base, size_limit=40)[1] == "the pull request changes 50 lines of code, more than 40"
+    assert writing_wanted({**base, "measure": {"switched_off": True}})[0] is False

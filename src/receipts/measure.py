@@ -42,7 +42,9 @@ EXAMPLE (page 02's example)
 
 from __future__ import annotations
 
+import math
 import random
+import re
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -54,10 +56,18 @@ from coverage import CoverageData
 from receipts.code_map import function_spans
 from receipts.record import context_to_node_id
 
-MAX_PLANTED = 40  # page 02, 6.2: at most 40 for the whole pull request
+MAX_PLANTED = 40  # page 02, 6.2: at most 40 for the whole pull request (settings [limits] planted_bugs)
 SEED = "receipts-step-6"  # page 02: the same pull request always gets the same planted bugs
-SECONDS_PER_BUG = 120  # the time limit for one planted bug's run
-SECONDS_IN_ALL = 900  # the limit for all of them together
+# One box run's time limit = START_ALLOWANCE + SLOWER_BY x the tests' own time in step 4. Basis: on the copy
+# of aiohttp a box run of the 4 tests of one line took 1.2 s in all (29 Nov 2026), so 60 s only ever stops a
+# run that hangs; and a correct planted bug may make the code slower, so its tests get 3 times their
+# measured time on top. A run that hits the limit counts as caught ("the tests did not finish").
+START_ALLOWANCE = 60
+SLOWER_BY = 3
+SECONDS_PER_BUG = START_ALLOWANCE  # used where no measured time is at hand (a written test's first runs)
+# All planted bugs together: 15 minutes. Basis: aiohttp's own checks take 10 to 13 minutes (page 02), so
+# step 6 never takes longer than the project's own checks; past it, the rest is "sampled".
+SECONDS_IN_ALL = 900
 
 CAUGHT = "caught"
 NOT_CAUGHT = "not caught"
@@ -66,9 +76,18 @@ NOT_RUN_NO_TEST = "no test runs this line"
 NOT_RUN_LIMIT = "not run: time limit"
 BOX_ERROR = "not run: the box failed"  # never counted as caught or as not caught
 
-# Failure texts that mean a test never reached its own check (it could not load, or a name is missing).
-_CANNOT_LOAD = ("ImportError", "ModuleNotFoundError", "AttributeError", "NameError", "collection failure",
-                "SyntaxError", "fixture '")  # fmt: skip
+# How a single test ended (receipts.measure.outcome_of).
+PASSES = "passes"
+OWN_CHECK = "fails at its own check"  # an assert, or pytest.raises / pytest.warns / pytest.fail
+ERROR = "fails with an error"  # raised something else, in the test or in the code it calls
+CANNOT_LOAD = "cannot load"  # its file could not be collected, or a fixture it needs failed
+NO_RESULT = "no result"  # the box failed: there is no result at all
+# pytest names a test's own check failing with these two exception types: AssertionError for an assert,
+# and Failed for pytest.raises / pytest.warns / pytest.fail. Anything else is an error, not the check.
+OWN_CHECK_TYPES = frozenset({"AssertionError", "Failed"})
+_CRASH_LINE = re.compile(
+    r"^\S.*:\d+: ([A-Za-z_][\w.]*)$"
+)  # pytest's last report line: "path:line: ErrorType"
 
 
 @dataclass(frozen=True)
@@ -109,18 +128,27 @@ _NO_RESULT = ("no result", NO_REPORT, "the old code could not be set up", "the c
 
 
 def outcome_of(text: str | None) -> str:
-    """How a single test ended: "passes", "fails at its own check", "cannot load", or "no result".
+    """How a single test ended, read from its JUnit report (message first line, then pytest's report).
 
-    "no result" (the box failed) is never read as a failure: a broken box must
-    not look like a test that caught something, or like a change receipt.
+    - None (no failure)                              -> "passes"
+    - no report at all (the box failed)              -> "no result", never a failure
+    - JUnit's "collection failure" / "failed on setup" -> "cannot load"
+    - pytest's last report line names AssertionError or Failed -> "fails at its own check"
+    - anything else                                  -> "fails with an error"
+    pytest ends every failure report with "path:line: ErrorType" (seen in the
+    real reports of aiohttp's tests), so the type is read, never guessed from words.
     """
     if text is None:
-        return "passes"
+        return PASSES
     if text.startswith(_NO_RESULT):
-        return "no result"
-    if any(marker in text for marker in _CANNOT_LOAD):
-        return "cannot load"
-    return "fails at its own check"
+        return NO_RESULT
+    if text.startswith(("collection failure", "failed on setup with")):
+        return CANNOT_LOAD
+    for line in reversed(text.strip().splitlines()):
+        crash = _CRASH_LINE.match(line.strip())
+        if crash:
+            return OWN_CHECK if crash.group(1).split(".")[-1] in OWN_CHECK_TYPES else ERROR
+    return ERROR
 
 
 def own_test_results(
@@ -134,9 +162,9 @@ def own_test_results(
     old_results = run_on_old(ids)
     results = []
     for test in ids:
-        old = outcome_of(old_results.get(test, "no result"))
-        new = outcome_of(new_results.get(test, "no result"))
-        proof = "fails before, passes after" if (old == "fails at its own check" and new == "passes") else ""
+        old = outcome_of(old_results.get(test, NO_RESULT))
+        new = outcome_of(new_results.get(test, NO_RESULT))
+        proof = "fails before, passes after" if (old == OWN_CHECK and new == PASSES) else ""
         results.append({"test": test, "old": old, "new": new, "proof": proof})
     return results
 
@@ -176,9 +204,9 @@ def planted_source(source: str, operator_name: str, occurrence: int) -> str | No
 
 
 def plan_planted_bugs(
-    sources: dict[str, str], changed_lines: dict[str, list[int]]
+    sources: dict[str, str], changed_lines: dict[str, list[int]], limit: int = MAX_PLANTED
 ) -> tuple[list[PlantedBug], int, bool]:
-    """At most one planted bug per changed line and MAX_PLANTED in all; returns (bugs, candidates, sampled)."""
+    """At most one planted bug per changed line and `limit` in all; returns (bugs, candidates, sampled)."""
     by_line: dict[tuple[str, int], list[tuple[str, int]]] = {}
     total = 0
     for path, lines in sorted(changed_lines.items()):
@@ -188,9 +216,9 @@ def plan_planted_bugs(
             by_line.setdefault((path, line), []).append((operator, occurrence))
             total += 1
     keys = sorted(by_line)
-    sampled = len(keys) > MAX_PLANTED
+    sampled = len(keys) > limit
     if sampled:
-        keys = sorted(random.Random(SEED).sample(keys, MAX_PLANTED))
+        keys = sorted(random.Random(SEED).sample(keys, limit))
     bugs = []
     for path, line in keys:
         options = sorted(by_line[(path, line)])
@@ -232,8 +260,15 @@ def runners_by_line(
     return found
 
 
-# RunTests: run these tests on the code as it is now; returns {"failed": [ids], "timed_out": bool}.
-RunTests = Callable[[list[str]], dict[str, Any]]
+# RunTests: run these tests on the code as it is now, within a time limit in seconds;
+# returns {"failed": [ids], "timed_out": bool, "seconds": float} and "box_error" when the box failed.
+RunTests = Callable[[list[str], int], dict[str, Any]]
+
+
+def time_limit(tests: list[str], durations: dict[str, float]) -> int:
+    """The time limit of one run of these tests (see START_ALLOWANCE): measured, never guessed per test."""
+    measured = sum(durations.get(test, 0.0) for test in tests)
+    return math.ceil(START_ALLOWANCE + SLOWER_BY * measured)  # rounded up: never shorter than the rule
 
 
 def clear_bytecode(file: Path) -> None:
@@ -248,6 +283,7 @@ def run_planted_bugs(
     lines_to_tests: dict[str, dict[int, set[str]]],
     run_tests: RunTests,
     *,
+    durations: dict[str, float] | None = None,
     seconds_in_all: float = SECONDS_IN_ALL,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[dict[str, Any]]:
@@ -269,7 +305,7 @@ def run_planted_bugs(
             try:
                 file.write_text(mutated or original)
                 clear_bytecode(file)
-                run = run_tests(tests)
+                run = run_tests(tests, time_limit(tests, durations or {}))
             finally:
                 file.write_text(original)
                 clear_bytecode(file)

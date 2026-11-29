@@ -52,7 +52,7 @@ from receipts.ai.workspace import Runner, Workspace, numbered_gaps
 from receipts.code_map import function_spans
 from receipts.gates import Candidate, behaviour_rows, both_fail, decide, patch_for
 from receipts.investigate import failures_from_report
-from receipts.measure import NO_REPORT, SECONDS_PER_BUG, clear_bytecode, outcome_of, planted_source
+from receipts.measure import NO_REPORT, OWN_CHECK, SECONDS_PER_BUG, clear_bytecode, outcome_of, planted_source
 from receipts.record import context_to_node_id
 from receipts.verdicts import failure_signature
 
@@ -214,8 +214,9 @@ class TestWriting:
     runner: Runner
     stable: Callable[[Candidate], list[bool]]
     together: Callable[[list[Candidate]], dict[str, bool]]
-    prepare: Callable[[], None] | None = (
-        None  # sets up the box for the new and old code, before the first round
+    prepare: Callable[[], None] | None = None  # sets up the box for the new and old code, when first needed
+    disclosure: str = (
+        ""  # page 02, 7.6: the line a project asks for when AI was used (settings [ai] disclosure)
     )
     evidence: dict[str, Any] = field(default_factory=dict)  # taken from the flow's state on the first round
     workspace: Workspace | None = None
@@ -264,10 +265,12 @@ class TestWriting:
     def write_round(self, state: dict[str, Any]) -> dict[str, Any]:
         if self.workspace is None:
             self.evidence = state["evidence"]
-            if self.prepare is not None:
-                self.prepare()
+            # The first model call comes before the box is set up: with real calls switched off (or the
+            # budget spent) it stops here, and no minutes are spent installing packages for nothing.
             self.claims = list_claims(self.small_model, self.evidence["pull"], self.evidence["issue"],
                                       self._change_text())  # fmt: skip
+            if self.prepare is not None:
+                self.prepare()
             gaps = numbered_gaps(self.evidence["measure"]["gaps"], self.claims)
             self.workspace = Workspace(root=self.new_dir, gaps=gaps, runner=self.runner)
             feedback = ""
@@ -346,7 +349,7 @@ class TestWriting:
                                     "caught": result.get("caught", [])}  # fmt: skip
         # Stability is the costly gate: run it only for tests that pass on the new code and could have a receipt.
         hopeful = [c for c in candidates if runs[c.name]["new"] is None and (
-            outcome_of(runs[c.name]["old"]) == "fails at its own check" or runs[c.name]["caught"])]  # fmt: skip
+            outcome_of(runs[c.name]["old"]) == OWN_CHECK or runs[c.name]["caught"])]  # fmt: skip
         together = self.together(hopeful) if hopeful else {}
         for candidate in hopeful:
             runs[candidate.name]["stable"] = self.stable(candidate)
@@ -387,7 +390,7 @@ class TestWriting:
             "dropped": dropped,
             "table": rows,
             "questions": questions,
-            "patch": patch_for(kept, self._read),
+            "patch": patch_for(kept, self._read, disclosure=self.disclosure),
             "planted": {"before": caught_before, "after": caught_before + len(newly), "total": len(planted)},
             "agent": self.agent_runs,
             "feedback": feedback,

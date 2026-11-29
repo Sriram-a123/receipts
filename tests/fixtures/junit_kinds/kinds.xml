@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="4" skipped="0" tests="5" time="0.024" timestamp="2026-11-29T12:39:26.826773+05:30" hostname="redacted"><testcase classname="test_kinds" name="test_assert" file="test_kinds.py" line="6" time="0.000"><failure message="assert 1 == 2">def test_assert():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+test_kinds.py:8: AssertionError</failure></testcase><testcase classname="test_kinds" name="test_raises" file="test_kinds.py" line="9" time="0.000"><failure message="Failed: DID NOT RAISE ValueError">def test_raises():
+&gt;       with pytest.raises(ValueError):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE ValueError
+
+test_kinds.py:11: Failed</failure></testcase><testcase classname="test_kinds" name="test_type_error" file="test_kinds.py" line="13" time="0.000"><failure message="TypeError: object of type 'int' has no len()">def test_type_error():
+&gt;       len(5)
+E       TypeError: object of type 'int' has no len()
+
+test_kinds.py:15: TypeError</failure></testcase><testcase classname="test_kinds" name="test_name_error" file="test_kinds.py" line="16" time="0.000"><failure message="NameError: name 'missing_name' is not defined">def test_name_error():
+&gt;       missing_name  # noqa
+        ^^^^^^^^^^^^
+E       NameError: name 'missing_name' is not defined
+
+test_kinds.py:18: NameError</failure></testcase><testcase classname="test_kinds" name="test_setup" file="test_kinds.py" line="19" time="0.000"><error message="failed on setup with &quot;RuntimeError: setup broke&quot;">@pytest.fixture
+    def broken():
+&gt;       raise RuntimeError("setup broke")
+E       RuntimeError: setup broke
+
+test_kinds.py:5: RuntimeError</error></testcase></testsuite></testsuites>

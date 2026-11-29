@@ -40,6 +40,9 @@ packages = ["src/receipts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Recorded data under tests/fixtures includes small test files (the source of recorded reports, and a
+# stand-in project for `receipts setup`); they are data, never Receipts' own tests. The rest is pytest's default.
+norecursedirs = [".*", "*.egg", "build", "dist", "venv", "fixtures"]
 
 [tool.ruff]
 line-length = 110

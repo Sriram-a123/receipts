@@ -29,8 +29,11 @@ WHY it exists
     sealed box through the runner given to the workspace.
 
 WHY this particular way
-    - Paths are resolved and must stay inside the checkout; folders that are not
-      the project's code (.git, .venv, Receipts' own scratch folders) are hidden.
+    - The agent reads only the files git tracks (and the copy files it wrote
+      itself): installed packages, Receipts' scratch folders, the old code's
+      checkout and anything else untracked stay out of reach, with no list of
+      folder names to keep up to date. Paths are resolved, so a link cannot
+      lead outside the checkout.
     - Each tool returns plain text with fixed limits on its size, so a huge file
       or a huge search result cannot flood the agent's context.
     - The runs are given as functions (`Runner`), so the tools are tested here
@@ -44,19 +47,29 @@ EXAMPLE
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from receipts.gates import Candidate, parse_candidate
-from receipts.measure import outcome_of
+from receipts.measure import CANNOT_LOAD, OWN_CHECK, PASSES, outcome_of
 
 MAX_READ_LINES = 400
 MAX_SEARCH_HITS = 50
 MAX_CANDIDATES = 15
 MAX_TEST_LINES = 120
-_HIDDEN = {".git", ".venv", "__pycache__", ".receipts-old-code", ".receipts-reruns", "node_modules"}
+
+
+def tracked_files(root: Path) -> frozenset[str]:
+    """The project's own files: exactly what git tracks (no installed packages, no scratch, no secrets)."""
+    done = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, check=False
+    )
+    return (
+        frozenset(name for name in done.stdout.split("\0") if name) if done.returncode == 0 else frozenset()
+    )
 
 
 @dataclass
@@ -79,16 +92,23 @@ class Workspace:
     results: dict[str, dict[str, Any]] = field(default_factory=dict)  # by test name: what check() found
     closed: dict[str, str] = field(default_factory=dict)  # gap id -> the test that closes it
     log: list[str] = field(default_factory=list)
+    files: frozenset[str] | None = None  # the project's own files (git ls-files), read once when first needed
 
     # ------------------------------------------------------------ reading
 
+    def _readable(self) -> frozenset[str]:
+        if self.files is None:
+            self.files = tracked_files(self.root)
+        return self.files | {c.copy_file for c in self.candidates.values()}
+
     def _inside(self, path: str) -> Path:
-        target = (self.root / path).resolve()
+        """A file the agent may read: one git tracks (or a copy file it wrote), inside the project."""
         root = self.root.resolve()
-        if target != root and root not in target.parents:
+        target = (root / path).resolve()
+        if root not in target.parents:
             raise ValueError("only files inside the project can be read")
-        if any(part in _HIDDEN for part in target.relative_to(root).parts):
-            raise ValueError("that folder is not part of the project's code")
+        if target.relative_to(root).as_posix() not in self._readable():
+            raise ValueError("that file is not one of the project's own files (git does not track it)")
         return target
 
     def read_file(self, path: str, start: int = 1, end: int | None = None) -> str:
@@ -109,12 +129,13 @@ class Workspace:
             return "give a piece of text to search for"
         hits = []
         root = self.root.resolve()
-        for file in sorted(root.rglob("*.py")):
-            if any(part in _HIDDEN for part in file.relative_to(root).parts):
+        for name in sorted(n for n in self._readable() if n.endswith(".py")):
+            file = root / name
+            if not file.is_file():
                 continue
             for number, line in enumerate(file.read_text(errors="replace").splitlines(), start=1):
                 if text in line:
-                    hits.append(f"{file.relative_to(root)}:{number}: {line.strip()[:200]}")
+                    hits.append(f"{name}:{number}: {line.strip()[:200]}")
                     if len(hits) >= MAX_SEARCH_HITS:
                         return "\n".join(hits) + f"\n(stopped at {MAX_SEARCH_HITS} hits)"
         return "\n".join(hits) or "no match"
@@ -206,7 +227,7 @@ class Workspace:
                 elif gap["kind"] == "claim":
                     for c in passing:
                         result = self.results[c.name]
-                        if c.target == gap["id"] and outcome_of(result["old"]) == "fails at its own check":
+                        if c.target == gap["id"] and outcome_of(result["old"]) == OWN_CHECK:
                             self.closed[gap["id"]] = c.name
                             break
         return self.report()
@@ -230,10 +251,10 @@ class Workspace:
 
 
 def _words(outcome: str, text: str | None) -> str:
-    if outcome == "passes":
+    if outcome == PASSES:
         return "passes"
     first = next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
-    return f"{'cannot load' if outcome == 'cannot load' else 'fails'}: {first[:200]}"
+    return f"{'cannot load' if outcome == CANNOT_LOAD else outcome}: {first[:200]}"
 
 
 def _describe(gap: dict[str, Any]) -> str:
