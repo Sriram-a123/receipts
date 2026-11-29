@@ -31,7 +31,15 @@ WHY this particular way
     - Rules decide what can be decided without judgment (a removed name IS a
       breaking change); the AI only chooses inside what the rules leave open.
     - A code name in the note that exists nowhere is the most common way a note
-      becomes untrue, and it can be checked without any AI.
+      becomes untrue, and it can be checked without any AI. Only names that
+      point at the project's own Python objects are checked: the target of a
+      Python role (:py:meth:`...`, :class:`...`) or a literal that is a dotted
+      name (``StreamResponse.last_modified``), whose first part is one of the
+      project's names. Other roles (:user:, :issue:, :file:), values ("gzip"),
+      lines of code, file names, Python's own names (None, datetime) and other
+      packages' names are not the project's and are left alone: on aiohttp's
+      185 real notes, the earlier rule (every role and every literal) called 253
+      of 380 names "nowhere".
 
 EXAMPLE
     type_by_rule({"code"}, {"added": [], "removed": ["aiohttp.web.X"], "reshaped": []}, rules)
@@ -40,9 +48,13 @@ EXAMPLE
 
 from __future__ import annotations
 
+import ast
+import builtins
+import keyword
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -50,7 +62,15 @@ from typing import Any
 
 NO_NOTE_KINDS = {"no_tests_read", "test", "test_data", "shared_setup"}  # receipts.changes kinds no user sees
 _NUMBER_IN_TEXT = re.compile(r"(#\d+|\b(issue|pull request|PR)\s*#?\d+)", re.IGNORECASE)
-_CODE_NAME = re.compile(r"``([^`]+)``|:(?:py:)?\w+:`~?([^`]+)`")
+# Sphinx's roles for Python objects, with or without the "py:" domain; any other role names no code.
+_PY_ROLE = re.compile(
+    r":(?:py:)?(?:class|meth|func|attr|mod|exc|data|obj|const|deco|type|property|method|function|attribute"
+    r"|exception|module):`([^`]+)`"
+)
+_LITERAL = re.compile(r"``([^`]+)``")
+_DOTTED = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+# Python's own names are never the project's: built-in names, keywords, and the standard library's modules.
+PYTHON_NAMES = frozenset(dir(builtins)) | frozenset(keyword.kwlist) | frozenset(sys.stdlib_module_names)
 
 
 @dataclass(frozen=True)
@@ -73,17 +93,27 @@ def type_by_rule(kinds: set[str], interface_diff: dict[str, list[str]], rules: N
             "allowed": [t for t in rules.types if t in rules.contributor_types],
             "reason": "only tests, or files on the project's no_tests_read list, changed",
         }
+    # A removed public name forces "breaking", a new one "feature", where the project has that type; a
+    # project without it (towncrier's defaults have "removal", no "breaking") leaves the choice to the AI,
+    # told what changed.
     if interface_diff.get("removed"):
-        return {"needed": True, "forced_type": "breaking", "allowed": ["breaking"],
-                "reason": f"a public name was removed: {interface_diff['removed'][0]}"}  # fmt: skip
-    if interface_diff.get("added"):
-        return {"needed": True, "forced_type": "feature", "allowed": ["feature"],
-                "reason": f"a public name was added: {interface_diff['added'][0]}"}  # fmt: skip
-    user_types = [
-        t for t in rules.types if t not in rules.contributor_types and t not in ("breaking", "feature")
-    ]
+        why = f"a public name was removed: {interface_diff['removed'][0]}"
+        if "breaking" in rules.types:
+            return {"needed": True, "forced_type": "breaking", "allowed": ["breaking"], "reason": why}
+    elif interface_diff.get("added"):
+        why = f"a public name was added: {interface_diff['added'][0]}"
+        if "feature" in rules.types:
+            return {"needed": True, "forced_type": "feature", "allowed": ["feature"], "reason": why}
+    else:
+        why = "no public name was added or removed"
+    forced_elsewhere = (
+        {"breaking", "feature"}
+        if not (interface_diff.get("removed") or interface_diff.get("added"))
+        else set()
+    )
+    user_types = [t for t in rules.types if t not in rules.contributor_types and t not in forced_elsewhere]
     return {"needed": True, "forced_type": None, "allowed": user_types,
-            "reason": "no public name was added or removed: the type is chosen among the rest, with a reason"}  # fmt: skip
+            "reason": f"{why}: the type is chosen among the rest, with a reason"}  # fmt: skip
 
 
 def existing_notes(added_paths: list[str], rules: NotesRules) -> list[dict[str, str]]:
@@ -93,34 +123,108 @@ def existing_notes(added_paths: list[str], rules: NotesRules) -> list[dict[str, 
         if not path.startswith(rules.folder):
             continue
         parts = PurePosixPath(path).name.split(".")
-        if len(parts) >= 3:
+        if len(parts) >= 3 and parts[0]:  # "<issue>.<type>.rst"; a hidden file (".TEMPLATE.rst") is no note
             notes.append({"path": path, "issue": parts[0], "type": parts[1]})
     return notes
 
 
 def code_names(text: str) -> list[str]:
-    """Code names written in the note: ``name`` or a reStructuredText role such as :py:meth:`~a.b.c`."""
+    """Names in the note that point at Python objects: Python roles' targets, and literals that are dotted names.
+
+    A role may read "title <target>"; a leading "~" or "!" and a trailing "()" are dropped.
+    """
     names = []
-    for match in _CODE_NAME.finditer(text):
-        name = (match.group(1) or match.group(2) or "").strip()
-        if name:
-            names.append(name)
+    for match in _PY_ROLE.finditer(text):
+        target = match.group(1).strip()
+        if target.endswith(">") and "<" in target:
+            target = target[target.rindex("<") + 1 : -1]
+        names.append(target.strip().lstrip("~!"))
+    names += [match.group(1).strip() for match in _LITERAL.finditer(text)]
+    return [name.removesuffix("()") for name in names if _DOTTED.fullmatch(name.removesuffix("()"))]
+
+
+def defined_names(package_dir: Path) -> set[str]:
+    """Every name the package's code defines (read, never run): its modules and folders, its functions,
+    classes and methods, module and class constants, and attributes set on self."""
+    names: set[str] = set()
+    for file in sorted(package_dir.rglob("*.py")):
+        names.update(part for part in file.relative_to(package_dir.parent).with_suffix("").parts)
+        try:
+            tree = ast.parse(file.read_text(errors="replace"))
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+                if isinstance(node, ast.ClassDef):
+                    names.update(_assigned(node.body))
+            elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
+                  and isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")):  # fmt: skip
+                names.add(node.attr)
+        names.update(_assigned(tree.body))
+    names.discard("__init__")
     return names
 
 
+def _assigned(body: list[ast.stmt]) -> set[str]:
+    """The names a module's or a class's own statements assign (constants, class attributes)."""
+    found = set()
+    for statement in body:
+        targets = statement.targets if isinstance(statement, ast.Assign) else (
+            [statement.target] if isinstance(statement, ast.AnnAssign) else [])  # fmt: skip
+        for target in targets:
+            for node in ast.walk(target):
+                if isinstance(node, ast.Name):
+                    found.add(node.id)
+    return found
+
+
+def project_names(package: str, interfaces: list[dict[str, str]], code_dirs: list[Path],
+                  files: list[str]) -> set[str]:  # fmt: skip
+    """The names the project itself defines, on both sides of a change (what fixed_checks looks names up in).
+
+    interfaces: public name -> shape (receipts.interface) of the old and the new code; a name that is only
+    another package's object imported here ("alias of yarl.URL") is that package's, not the project's.
+    code_dirs: the package folder of the old and the new code (defined_names). files: the files git tracks,
+    whose names count too (a note may name ``reader_py.py``).
+    """
+    names = {package}
+    for interface in interfaces:
+        for full, shape in interface.items():
+            target = shape[len("alias of ") :] if shape.startswith("alias of ") else ""
+            if target and not (target == package or target.startswith(package + ".")):
+                continue
+            names.update((full, full.split(".")[-1]))
+    for folder in code_dirs:
+        if folder.is_dir():
+            names |= defined_names(folder)
+    names |= {PurePosixPath(path).name for path in files}
+    return names
+
+
+def projects_name_problem(name: str, known_names: set[str]) -> bool:
+    """True when a name points at the project (its first part is one of the project's names, not Python's
+    own) and yet exists nowhere: neither itself nor its last part is a name the project defines."""
+    first, last = name.split(".")[0], name.split(".")[-1]
+    if first in PYTHON_NAMES or first not in known_names:
+        return False  # Python's own name, another package's, or a word: not the project's to check
+    return name not in known_names and last not in known_names
+
+
 def fixed_checks(text: str, note_type: str, rules: NotesRules, known_names: set[str]) -> list[str]:
-    """Problems found without any AI; an empty list means the note passes."""
+    """Problems found without any AI; an empty list means the note passes.
+
+    known_names: the project's names (receipts.ai.job.gather_evidence): its public interface on both
+    sides of the change, everything its code defines on both sides, and the changed functions.
+    """
     problems = []
     if note_type not in rules.types:
         problems.append(f"the type {note_type!r} is not one of the project's types")
     if not rules.numbers_in_text and _NUMBER_IN_TEXT.search(text):
         problems.append("the text names an issue or pull request number; the project's tool adds those")
-    for name in code_names(text):
-        last = name.split(".")[-1].rstrip("()")
-        if name not in known_names and last not in known_names:
-            problems.append(
-                f"the code name {name!r} exists neither in the change nor in the public interface"
-            )
+    for name in dict.fromkeys(code_names(text)):
+        if projects_name_problem(name, known_names):
+            problems.append(f"the code name {name!r} exists nowhere in the project's code, old or new")
     return problems
 
 

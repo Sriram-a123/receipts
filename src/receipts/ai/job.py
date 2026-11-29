@@ -56,9 +56,10 @@ from griffe import GriffeError
 
 from receipts.ai.model import STEP, Budget, Model, ModelError
 from receipts.ai.note import check_existing_note, gather_facts, write_note
+from receipts.ai.workspace import tracked_files
 from receipts.choose import import_root
 from receipts.interface import compare, public_interface
-from receipts.notes import existing_notes
+from receipts.notes import existing_notes, project_names
 from receipts.settings import Settings
 from receipts.verdicts import FLAKY_MAY_BE_NEW, failure_signature
 
@@ -122,7 +123,7 @@ def _interface(inputs: JobInputs) -> dict[str, Any]:
     except (GriffeError, ImportError, OSError, SyntaxError, ValueError) as error:  # the note step is told why
         return {"added": [], "removed": [], "reshaped": [], "error": f"{type(error).__name__}: {error}"[:300]}
     result: dict[str, Any] = compare(old, new)
-    result["names"] = sorted(new)
+    result["shapes"] = [old, new]  # for the release note's name check (receipts.notes.project_names)
     return result
 
 
@@ -133,7 +134,13 @@ def gather_evidence(inputs: JobInputs) -> dict[str, Any]:
     measure = read_json(inputs.run_dir / "measure.json", None)
     changed = choice.get("changed_files", [])
     interface = _interface(inputs)
-    known = {name for full in interface.get("names", []) for name in (full, full.split(".")[-1])}
+    # The project's own names on both sides of the change, for the release note's name check: its public
+    # interface, everything its code defines, its files' names, and the changed functions.
+    package = PurePosixPath(inputs.settings.package_prefix.strip("/")).name
+    sides = [d for d in (inputs.old_dir, inputs.new_dir) if d is not None]
+    known = project_names(package, interface.get("shapes", []),
+                          [d / inputs.settings.package_prefix.strip("/") for d in sides],
+                          sorted({path for d in sides for path in tracked_files(d)}))  # fmt: skip
     for item in changed:
         known.update(item.get("functions", []))
         known.update(function.split(".")[-1].split("#")[0] for function in item.get("functions", []))
