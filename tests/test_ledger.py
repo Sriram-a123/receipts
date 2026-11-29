@@ -46,3 +46,29 @@ def test_widening_and_review():
     assert widen_level(ledger, "ccc333") == 1  # a person looked through ccc333; one miss after it
     assert widen_level(ledger, "ddd444") == 0
     assert widen_level([], None) == 0
+
+
+def test_objections_count_only_writers_and_keep_only_the_part():
+    from receipts.ledger import objections
+
+    comments = [
+        {"author_association": "MEMBER", "body": "/receipts wrong failures\nthe test is flaky, not ours"},
+        {"author_association": "NONE", "body": "/receipts wrong note"},  # a stranger: not counted
+        {"author_association": "OWNER", "body": "Thanks!\n/receipts wrong question it was intended"},
+        {"author_association": "COLLABORATOR", "body": "/receipts wrong colour"},  # not a part of the comment
+    ]
+    assert objections(comments) == [{"part": "failures"}, {"part": "question"}]
+
+
+def test_what_the_merged_code_took_from_the_suggestions():
+    from receipts.ledger import applied
+
+    think = {"cost_usd": 0.92, "note": {"status": "drafted", "path": "CHANGES/5304.deprecation.rst"},
+             "writing": {"status": "ran", "questions": ["q"], "kept": [
+                 {"test": "test_naive_warns", "file": "tests/test_web_response.py"},
+                 {"test": "test_aware_quiet", "file": "tests/test_web_response.py"}]}}  # fmt: skip
+    files = {"tests/test_web_response.py": "def test_naive_warns():\n    pass\n",
+             "CHANGES/5304.deprecation.rst": "Deprecated ..."}  # fmt: skip
+    facts = applied(think, lambda path: path in files, files.get)
+    assert facts == {"tests_suggested": 2, "tests_applied": 1, "questions": 1, "note_suggested": True,
+                     "note_applied": True, "ai_cost_usd": 0.92}  # fmt: skip

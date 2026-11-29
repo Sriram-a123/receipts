@@ -555,12 +555,8 @@ def _note_part(run: Any) -> list[str]:
         compared = "Interface comparison: could not be made."
     lines: list[str] = []
     if status == "drafted":
-        lines += [
-            f"Draft for {code(note.get('file', ''), 120)}:",
-            "",
-            fenced(note.get("text", ""), "rst", 1500),
-            "",
-        ]
+        where = note.get("path") or note.get("file", "")
+        lines += [f"Draft for {code(where, 120)}:", "", fenced(note.get("text", ""), "rst", 1500), ""]
         lines.append(f"Why \"{prose(note.get('type', ''), 40)}\": {prose(note.get('type_reason', ''), 200)}."
                      f" {compared}")  # fmt: skip
         lines.append("Sources: " + ", ".join(prose(s, 40) for s in note.get("sources", [])) + ".")

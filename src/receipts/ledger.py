@@ -8,6 +8,10 @@ WHAT this file does
     - `add_entry(ledger, entry)`: keeps the record of the last 50 merges, each
       with its pull request, its misses found in the trial period (in the pull
       request's own run) and its misses found after the merge.
+    - `objections(comments)` and `applied(think, exists, read)` (10.4): the
+      replies that said a part of Receipts' comment was wrong, and whether the
+      suggested tests and note were taken into the merged code; with the AI's
+      cost they make the team's record ("scoreboard") the comment shows.
     - `widen_level(ledger, reviewed_through)`: how far step 3 must widen its
       choice: one level for each recent merge with a miss, at most two (level 1:
       the tests of every changed file; level 2: every test), until a person
@@ -38,6 +42,7 @@ EXAMPLE
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from receipts.misses import was_chosen
@@ -74,3 +79,48 @@ def widen_level(ledger: list[dict[str, Any]], reviewed_through: str | None) -> i
             if str(entry.get("commit", "")).startswith(reviewed_through):
                 start = index + 1
     return min(MAX_WIDEN, sum(1 for entry in ledger[start:] if _has_miss(entry)))
+
+
+_OBJECTION = re.compile(r"^\s*/receipts\s+wrong\s+(\w+)", re.IGNORECASE | re.MULTILINE)
+PARTS = ("tests", "existing", "failures", "note", "question")  # the words the comment's footer offers
+
+
+def objections(comments: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Replies of the form "/receipts wrong <part>", from people who can write to the repository.
+
+    Only the part is kept: never a name, never the rest of the text. Replies from
+    people who cannot write to the repository are not counted, so a stranger
+    cannot change a team's record.
+    """
+    from receipts.start import WRITERS
+
+    found = []
+    for comment in comments:
+        if str(comment.get("author_association", "")).upper() not in WRITERS:
+            continue
+        for match in _OBJECTION.finditer(str(comment.get("body", ""))):
+            part = match.group(1).lower()
+            if part in PARTS:
+                found.append({"part": part})
+    return found
+
+
+def applied(think: dict[str, Any], exists: Any, read: Any) -> dict[str, Any]:
+    """Whether the merged code took Receipts' suggestions: each kept test by name, the drafted note by file."""
+    writing = think.get("writing") or {}
+    kept = writing.get("kept", []) if writing.get("status") == "ran" else []
+    taken = 0
+    for test in kept:
+        text = read(str(test.get("file", ""))) or ""
+        if re.search(rf"\bdef {re.escape(str(test.get('test', '')))}\(", text):
+            taken += 1
+    note = think.get("note") or {}
+    drafted = note.get("status") == "drafted"
+    return {
+        "tests_suggested": len(kept),
+        "tests_applied": taken,
+        "questions": len(writing.get("questions", [])),
+        "note_suggested": drafted,
+        "note_applied": bool(drafted and note.get("path") and exists(str(note["path"]))),
+        "ai_cost_usd": float(think.get("cost_usd") or 0.0),
+    }

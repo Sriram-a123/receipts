@@ -169,6 +169,7 @@ def write_note(
         "cut": cut,
         "problems": problems,
         "file": rules.filename.format(issue=issue_number, type=note_type),
+        "path": rules.folder + rules.filename.format(issue=issue_number, type=note_type),  # where it goes
     }
 
 

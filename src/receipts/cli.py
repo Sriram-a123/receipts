@@ -721,6 +721,17 @@ def _find_merged_run(repo: str, commit: str, folder: Path) -> tuple[int | None, 
         return pull["number"], None
     folder.mkdir(parents=True, exist_ok=True)
     gh("run", "download", str(runs[0]["id"]), "--repo", repo, "-n", "receipts-run", "-D", str(folder))
+    gh(
+        "run",
+        "download",
+        str(runs[0]["id"]),
+        "--repo",
+        repo,
+        "-n",
+        "receipts-think",
+        "-D",
+        str(folder / "think"),
+    )
     return pull["number"], folder if (folder / "choice.json").exists() else None
 
 
@@ -741,6 +752,26 @@ def _ledger(args: argparse.Namespace) -> int:
             found = json.loads(trial.read_text()).get("misses", [])
             entry["trial_misses"] = [m["test"] for m in found if m.get("miss")]
         entry["after_merge_misses"] = after_merge_misses(read_junit(args.junit), choice, history)
+    if pull is not None:  # 10.4: objections, and what the merged code took from the suggestions
+        from receipts.ledger import applied, objections
+
+        done = subprocess.run(["gh", "api", f"repos/{args.repo}/issues/{pull}/comments?per_page=100"],
+                              capture_output=True, text=True, check=False)  # fmt: skip
+        entry["objections"] = objections(json.loads(done.stdout) if done.returncode == 0 else [])
+        think_file = Path(args.download_dir) / "think" / "think.json"
+        if think_file.exists():
+            think = json.loads(think_file.read_text())
+            root = Path(args.checkout)
+
+            def read(path: str) -> str | None:
+                file = (root / path).resolve()
+                return (
+                    file.read_text(errors="replace")
+                    if file.is_file() and root.resolve() in file.parents
+                    else None
+                )
+
+            entry.update(applied(think, lambda path: read(path) is not None, read))
     ledger = add_entry(ledger, entry)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "misses.json").write_text(json.dumps(ledger, indent=1) + "\n")
@@ -1056,6 +1087,9 @@ def main(argv: list[str] | None = None) -> int:
     ledger_cmd.add_argument("--repo", required=True)
     ledger_cmd.add_argument(
         "--download-dir", default="merged-pr-run", help="where the merged PR's run is saved"
+    )
+    ledger_cmd.add_argument(
+        "--checkout", default=".", help="the merged main code (to see which suggestions it took)"
     )
     ledger_cmd.set_defaults(handler=_ledger)
 
