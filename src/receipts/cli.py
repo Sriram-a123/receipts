@@ -1119,10 +1119,10 @@ def _start(args: argparse.Namespace) -> int:
     except (SettingsError, ValueError):
         settings = None
     settings = settings or load_settings(args.settings)
-    # Both names of a moved file count ("--no-renames"), and names are read one per line (they may hold spaces).
-    diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, "HEAD"], capture_output=True,
+    # Both names of a moved file count ("--no-renames"); -z gives every name exactly, never quoted.
+    diff = subprocess.run(["git", "diff", "-z", "--name-only", "--no-renames", base, "HEAD"], capture_output=True,
                           text=True, check=False) if base else None  # fmt: skip
-    changed = diff.stdout.splitlines() if diff is not None and diff.returncode == 0 else []
+    changed = [n for n in diff.stdout.split("\0") if n] if diff is not None and diff.returncode == 0 else []
     run, reason = should_start(settings.start, pull, changed, action=str(event.get("action", "")),
                                added_label=str((event.get("label") or {}).get("name", "")))  # fmt: skip
     args.out.mkdir(parents=True, exist_ok=True)

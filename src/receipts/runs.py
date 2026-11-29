@@ -138,12 +138,12 @@ def wait_for(
 
 def code_fingerprint(root: Path, settings: Settings, test_map: dict[str, Any] | None, salt: str) -> str:
     """A hash of everything that can change a result; the files no test reads are left out."""
-    done = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-s"], capture_output=True, text=True, check=True
+    done = subprocess.run(  # -z: names exactly as they are, never quoted
+        ["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, text=True, check=True
     )
     folders = folders_of_tests(test_map)
     digest = hashlib.sha256()
-    for line in sorted(done.stdout.splitlines()):
+    for line in sorted(entry for entry in done.stdout.split("\0") if entry):
         meta, _, path = line.partition("\t")
         kind = file_kind(path, settings.package_prefix, run_everything=settings.run_everything,
                          no_tests_read=settings.no_tests_read, test_folders=folders)  # fmt: skip
