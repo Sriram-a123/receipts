@@ -339,3 +339,22 @@ def test_every_failure_group_is_shown_when_it_fits(tmp_path):
     ]
     body = render(load_run(_run_dir(tmp_path, BROKEN, groups)), _context())
     assert all(f"test_{n}`" in body for n in range(25))  # no count of Receipts' own; GitHub's limit decides
+
+
+def test_the_earlier_comment_is_found_on_any_page(monkeypatch):
+    # gh --paginate prints one JSON list per page, one after another (as in fixtures/pr_14490_files_paginated_raw.txt).
+    import subprocess
+
+    import receipts.publish as publish_module
+    from receipts.comment import MARKER
+
+    people = [{"id": n, "body": "looks good", "user": {"type": "User"}} for n in range(100)]
+    ours = [{"id": 555, "body": f"{MARKER}\nold comment", "user": {"type": "Bot"}}]
+    pages = json.dumps(people) + json.dumps(ours)
+
+    def fake_run(command, **kwargs):
+        assert "--paginate" in command
+        return subprocess.CompletedProcess(command, 0, pages, "")
+
+    monkeypatch.setattr(publish_module.subprocess, "run", fake_run)
+    assert publish_module.existing_comment("o/r", 7)["id"] == 555  # before: only the first 100 were read

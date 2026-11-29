@@ -211,9 +211,23 @@ def author_can_write(repo: str, pull_number: int) -> bool | None:
         return None
 
 
+def _all_comments(repo: str, pull_number: int) -> list[dict[str, Any]]:
+    """Every comment on the pull request, page after page (a busy one has more than one page of 100)."""
+    from receipts.gh import join_pages
+
+    completed = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{pull_number}/comments?per_page=100"],
+                               capture_output=True, text=True, check=False)  # fmt: skip
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"reading the comments of pull request {pull_number} failed: {completed.stderr.strip()}"
+        )
+    return [c for c in join_pages(completed.stdout) if isinstance(c, dict)]
+
+
 def existing_comment(repo: str, pull_number: int) -> dict[str, Any] | None:
-    comments = _gh([f"repos/{repo}/issues/{pull_number}/comments?per_page=100"]) or []
-    mine = [c for c in comments if MARKER in c.get("body", "") and c["user"]["type"] == "Bot"]
+    """Receipts' own earlier comment: the one a bot wrote that carries Receipts' marker."""
+    mine = [c for c in _all_comments(repo, pull_number)
+            if MARKER in str(c.get("body", "")) and (c.get("user") or {}).get("type") == "Bot"]  # fmt: skip
     return mine[0] if mine else None
 
 
@@ -252,10 +266,9 @@ def set_mark(repo: str, head_sha: str, conclusion: str, title: str) -> None:
 
 def post_or_update(repo: str, pull_number: int, body: str) -> str:
     """Edit Receipts' earlier comment on the pull request, or post a new one."""
-    comments = _gh([f"repos/{repo}/issues/{pull_number}/comments?per_page=100"])
-    mine = [c for c in comments if MARKER in c.get("body", "") and c["user"]["type"] == "Bot"]
+    mine = existing_comment(repo, pull_number)
     if mine:
-        _gh(["-X", "PATCH", f"repos/{repo}/issues/comments/{mine[0]['id']}"], {"body": body})
+        _gh(["-X", "PATCH", f"repos/{repo}/issues/comments/{mine['id']}"], {"body": body})
         return "updated"
     _gh(["-X", "POST", f"repos/{repo}/issues/{pull_number}/comments"], {"body": body})
     return "posted"
