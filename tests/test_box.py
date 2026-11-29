@@ -234,3 +234,16 @@ def test_rerun_options_only_for_the_add_ons_installed(tmp_path):
     assert single_run_args(tmp_path, keep_coverage=True) == []
     (site / "xdist").mkdir()
     assert single_run_args(tmp_path) == ["--no-cov", "-n", "0"]  # aiohttp's
+
+
+def test_receipts_calls_itself_through_this_very_python():
+    # Installed as a tool, only `receipts` is on the PATH, and another `receipts` could come first; the box
+    # runs and the note tool are started through this interpreter instead, so they are always this Receipts.
+    import subprocess
+    import sys
+
+    from receipts.cli import RECEIPTS
+
+    assert RECEIPTS[:2] == [sys.executable, "-m"]
+    done = subprocess.run([*RECEIPTS, "box", "--help"], capture_output=True, text=True, check=False)
+    assert done.returncode == 0 and "install" in done.stdout

@@ -238,8 +238,11 @@ def towncrier_accepts(project_root: Path, rules: NotesRules, issue: str, note_ty
                 shutil.copyfile(project_root / name, copy / name)
         fragment = copy / rules.folder / rules.filename.format(issue=issue, type=note_type)
         fragment.write_text(text.rstrip() + "\n")
+        # Through this Python ("-m"), not by name: installed as a tool (uv tool install), Receipts puts only its
+        # own command on the PATH, not those of the packages it depends on.
         done = subprocess.run(
-            ["towncrier", "build", "--draft", "--version", "0.0.0", "--name", "project", "--dir", str(copy)],
+            [sys.executable, "-m", "towncrier", "build", "--draft", "--version", "0.0.0", "--name", "project",
+             "--dir", str(copy)],
             capture_output=True, text=True, check=False,
         )  # fmt: skip
         first_words = " ".join(text.split()[:4])

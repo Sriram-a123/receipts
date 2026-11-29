@@ -81,6 +81,10 @@ import sys
 from pathlib import Path
 
 from receipts.ai.model import ModelError
+
+# Receipts calling itself (each box run is its own `receipts box ...` process): through this very Python, so it
+# is always the same Receipts, whatever else is on the PATH.
+RECEIPTS = [sys.executable, "-m", "receipts.cli"]
 from receipts.box import (
     Layout,
     freeze_command,
@@ -298,7 +302,7 @@ def _install_box(code_dir: Path, settings: Path) -> bool:
     if (code_dir / ".venv" / "bin" / "python").exists():
         return True
     install = subprocess.run(
-        ["receipts", "box", "--settings", str(settings), "install"], cwd=code_dir, check=False
+        [*RECEIPTS, "box", "--settings", str(settings), "install"], cwd=code_dir, check=False
     )
     return install.returncode == 0
 
@@ -351,7 +355,7 @@ def _investigate(args: argparse.Namespace) -> int:
     history = json.loads(history_file.read_text()) if history_file.exists() else []
 
     settings = args.settings.resolve()
-    box_cli = ["receipts", "box", "--settings", str(settings)]
+    box_cli = [*RECEIPTS, "box", "--settings", str(settings)]
     new_dir = Path.cwd()
     (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
     run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
@@ -398,7 +402,7 @@ def _freeze(code_dir: Path, settings: Path) -> Path | None:
     """The packages installed in code_dir's box environment (uv pip freeze), or None if it cannot be listed."""
     target = code_dir / ".receipts-reruns" / "packages.txt"
     target.parent.mkdir(exist_ok=True)
-    done = subprocess.run(["receipts", "box", "--settings", str(settings), "freeze", "--out", str(target)],
+    done = subprocess.run([*RECEIPTS, "box", "--settings", str(settings), "freeze", "--out", str(target)],
                           cwd=code_dir, capture_output=True, text=True, check=False)  # fmt: skip
     return target if done.returncode == 0 and target.exists() else None
 
@@ -737,7 +741,7 @@ def _measure(args: argparse.Namespace) -> int:
     }
     sources = {path: (workdir / path).read_text() for path in changed_lines}
     settings = args.settings.resolve()
-    box_cli = ["receipts", "box", "--settings", str(settings)]
+    box_cli = [*RECEIPTS, "box", "--settings", str(settings)]
     reruns = workdir / ".receipts-reruns"
     reruns.mkdir(exist_ok=True)
 
@@ -807,7 +811,7 @@ def _misses(args: argparse.Namespace) -> int:
         return 0
     full_failures = [f["test"] for f in failures_from_report(full)]
     settings = args.settings.resolve()
-    box_cli = ["receipts", "box", "--settings", str(settings)]
+    box_cli = [*RECEIPTS, "box", "--settings", str(settings)]
     new_dir = Path.cwd()
     (new_dir / ".receipts-reruns").mkdir(exist_ok=True)
     run_new = box_runner(box_cli, new_dir, new_dir / ".receipts-reruns")
@@ -959,7 +963,7 @@ def _explainer(args, settings_file: Path, old_dir: Path, choice: dict, small, pr
     return Explainer(
         model=small,
         probe=BoxProbe(
-            box_cli=["receipts", "box", "--settings", str(settings_file)], new_dir=new_dir, old_dir=old_dir
+            box_cli=[*RECEIPTS, "box", "--settings", str(settings_file)], new_dir=new_dir, old_dir=old_dir
         ),
         read_source=read,
         lines_ran=lines_ran,
@@ -977,7 +981,7 @@ def _test_writing(args, settings_file: Path, settings, old_dir: Path, choice: di
     new_dir = Path.cwd()
     chosen = ["tests"] if choice.get("everything") else sorted(choice.get("targets", {}))
     runner = BoxCandidateRunner(
-        box_cli=["receipts", "box", "--settings", str(settings_file)],
+        box_cli=[*RECEIPTS, "box", "--settings", str(settings_file)],
         new_dir=new_dir,
         old_dir=old_dir,
         chosen_targets=chosen,

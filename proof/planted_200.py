@@ -139,7 +139,9 @@ def main(argv: list[str] | None = None) -> int:
     bugs = pick(args.root, executed)
     reruns = args.root / ".receipts-reruns"
     reruns.mkdir(exist_ok=True)
-    run = box_tests_runner(["receipts", "box", "--settings", str(args.settings.resolve())], args.root, reruns)
+    from receipts.cli import RECEIPTS
+
+    run = box_tests_runner([*RECEIPTS, "box", "--settings", str(args.settings.resolve())], args.root, reruns)
     results = []
     for bug in bugs:
         ran = executed[(bug["path"], bug["line"])]
