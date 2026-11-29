@@ -14,10 +14,11 @@ When a developer opens a pull request, Receipts:
 
 AI writes words and tests. Runs decide every verdict, and every AI sentence is checked before it is shown.
 
-> **Status: all ten steps are written.** The steps without AI run on every pull request of the copy
-> of aiohttp below. The AI job (steps 5.4, 7 and 8) is written and tested with stand-in answers; it is
-> switched off, and makes no real AI call, until the way to test it with Claude is agreed. The proof's
-> scripts are written; the proof has not run yet.
+> **Status: all ten steps are written, and the whole code has been reviewed against the design.** The steps
+> without AI run on every pull request of the copy of aiohttp below. The AI job (steps 5.4, 7 and 8) is
+> written and tested with stand-in answers; it is switched off, and makes no real AI call, until the way to
+> test it with Claude is agreed. The proof's scripts are written; the proof has not run yet. What is left is
+> testing: the AI job with real calls, then the proof.
 
 ## The ten steps
 
@@ -37,8 +38,16 @@ AI writes words and tests. Runs decide every verdict, and every AI sentence is c
 ## Safety
 
 - The job that runs pull-request code holds no secrets and cannot write to GitHub.
-- The AI job holds the model credential outside the sealed box, and its agent has no shell.
+- Pull-request code runs only inside the sealed box: no network while tests run, no special powers, a
+  read-only system, limits on memory, processes and time. The box can write the checkout's files but never
+  its `.git` folder, so nothing it writes can run later outside the box; the old code it is compared with
+  lives outside the checkout, out of its reach.
+- The AI job holds the model credential outside the sealed box, and its agent has no shell. Two steps run
+  side by side, and each AI call holds its share of the budget before it starts, so the limits are never
+  passed.
 - Only the posting job can write, and it never runs pull-request code.
+- Settings that decide whether Receipts runs, and how its comment appears, come from the main code, never
+  from the pull request.
 - Everything posted is scanned for secrets first. If Receipts itself fails, its check is neutral and
   never blocks a merge.
 
@@ -54,7 +63,7 @@ AI used plainly. The groups of pull requests are fixed before any run: `proof/da
 | Folder | Holds |
 |---|---|
 | `src/receipts/` | The tool |
-| `proof/` | Scripts that collect the proof's data, replay pull requests on the copy (`replay.py`), build the cases with a known cause (`verdict_cases.py`), run the side-by-side with plain Claude (`plain_ai.py`), and score the results (`score.py`, `results_table.py`) |
+| `proof/` | Scripts that collect the proof's data and fix its groups (`make_split.py`), replay pull requests on the copy (`replay.py`), build the cases with a known cause (`verdict_cases.py`), run the side-by-side with plain Claude (`plain_ai.py`), judge release notes blind (`judge_notes.py`), check the test map with 200 planted bugs (`planted_200.py`), and score the results (`score.py`, `results_table.py`) |
 | `tests/` | Tests of the tool, using recorded real data |
 
 ## Licence
