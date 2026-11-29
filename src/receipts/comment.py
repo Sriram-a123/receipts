@@ -418,11 +418,10 @@ def _existing_part(run: Any, context: Context) -> list[str]:
             lines.append(f"- **Trial period: {len(confirmed)} miss(es).** Left out by the choice, yet broken by this"
                          f" change (fails again on the new code, passes on the old): {names}. The choice widens by"
                          " itself after a miss.")  # fmt: skip
-    if context.ledger:
-        missed = sum(
-            len(e.get("trial_misses", [])) + len(e.get("after_merge_misses", [])) for e in context.ledger
-        )
-        lines.append(f"- Record so far: in the last {len(context.ledger)} merged pull request(s), the full run failed"
+    merged = _merged(context)
+    if merged:
+        missed = sum(len(e.get("trial_misses", [])) + len(e.get("after_merge_misses", [])) for e in merged)
+        lines.append(f"- Record so far: in the last {len(merged)} merged pull request(s), the full run failed"
                      f" {missed} test(s) that the choice had skipped.")  # fmt: skip
     return lines
 
@@ -625,9 +624,15 @@ def _warnings(run: Any, context: Context) -> list[str]:
     return lines
 
 
+def _merged(context: Context) -> list[dict[str, Any]]:
+    """The ledger's entries for merged pull requests. A push straight to the main code is in the ledger too
+    (step 1 records every commit), but it is no pull request, and is never counted as one."""
+    return [e for e in context.ledger if isinstance(e, dict) and e.get("pull_request")]
+
+
 def _scoreboard(context: Context) -> str:
     """Page 02, 10.4: the team's record over the last merges, from step 10's ledger."""
-    ledger = context.ledger
+    ledger = _merged(context)
     if not ledger:
         return ""
     misses = sum(len(e.get("trial_misses", [])) + len(e.get("after_merge_misses", [])) for e in ledger)
@@ -637,7 +642,7 @@ def _scoreboard(context: Context) -> str:
     notes = sum(1 for e in ledger if e.get("note_suggested"))
     notes_applied = sum(1 for e in ledger if e.get("note_applied"))
     cost = sum(float(e.get("ai_cost_usd") or 0) for e in ledger)
-    return (f"The team's record over the last {len(ledger)} merge(s): {misses} miss(es); {objections['failures']}"
+    return (f"The team's record over the last {len(ledger)} merged pull request(s): {misses} miss(es); {objections['failures']}"
             f" disputed verdict(s); {objections['question']} question(s) marked as false alarms; {applied} of"
             f" {suggested} suggested tests applied; {notes_applied} of {notes} suggested notes applied; AI cost"
             f" ${cost:.2f}.")  # fmt: skip

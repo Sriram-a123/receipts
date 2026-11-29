@@ -214,8 +214,6 @@ def test_verdict_scoring_counts_flaky_failures_blamed_on_the_author(tmp_path):
 
 
 def test_plain_claude_outputs_are_checked_and_its_tests_become_a_patch(tmp_path):
-    assert plain_ai.has_credential("token sk-ant-oat01-abcdefghijkl")
-    assert not plain_ai.has_credential("def test_x(): assert parse('sk') == 'sk'")
     before, after = tmp_path / "before", tmp_path / "after"
     (before / "tests").mkdir(parents=True)
     (before / "tests" / "test_a.py").write_text("def test_a(): ...\n")
@@ -291,3 +289,12 @@ def test_scores_for_the_pilot_and_the_hidden_bug_group(tmp_path):
     assert totals["comments_arrived"] == "1 of 1"
     assert totals["median_minutes_to_mark"] == 4.0 and totals["median_minutes_to_comment"] == 11.0
     assert totals["hidden_bugs_locked_in_without_question"] == "1 of 1"
+
+
+def test_plain_claudes_folder_is_taken_only_after_the_jobs_secret_scan_marked_it(tmp_path):
+    before, after, out = tmp_path / "before", tmp_path / "after", tmp_path / "out"
+    (before / "tests").mkdir(parents=True)
+    shutil.copytree(before, after)
+    assert plain_ai.collect(before, after, out) == 1 and not out.exists()  # not scanned: nothing saved
+    (after / plain_ai.SCANNED).write_text("gitleaks found nothing\n")
+    assert plain_ai.collect(before, after, out) == 0 and (out / "tests.patch").exists()

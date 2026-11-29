@@ -99,13 +99,17 @@ def test_existing_tests_part_counts_each_reason(tmp_path):
     shutil.copyfile(PASSING, run_dir / "full.xml")
     (run_dir / "measure.json").write_text(json.dumps({"grade": "g", "gaps": [{"kind": "no test runs this line",
                                                                               "path": "aiohttp/x.py", "line": 3}]}))  # fmt: skip
-    ledger = [{"commit": "a", "trial_misses": [], "after_merge_misses": []},
-              {"commit": "b", "trial_misses": ["t"], "after_merge_misses": []}]  # fmt: skip
+    ledger = [{"commit": "a", "pull_request": 1, "trial_misses": [], "after_merge_misses": []},
+              {"commit": "b", "pull_request": 2, "trial_misses": ["t"], "after_merge_misses": []},
+              {"commit": "c", "pull_request": None, "trial_misses": [], "after_merge_misses": [],
+               "note": "no merged pull request with a Receipts run was found for this commit"}]  # fmt: skip
     body = render(load_run(run_dir), _context(ledger=ledger))
     assert "Ran 12 of 12 (100.0%) in 41 seconds. A full run takes about 3 minutes 20 seconds." in body
     assert "ran the changed `aiohttp/web_response.py::StreamResponse.last_modified#setter`" in body
     assert "- Record so far: in the last 2 merged pull request(s), the full run failed 1 test(s)" in body
-    assert "The team's record over the last 2 merge(s): 1 miss(es)" in body
+    assert (
+        "The team's record over the last 2 merged pull request(s): 1 miss(es)" in body
+    )  # a direct push is no merge
 
 
 def test_text_from_the_run_or_the_ai_cannot_link_render_or_notify():

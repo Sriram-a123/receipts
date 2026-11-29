@@ -22,8 +22,11 @@ WHY this particular way (the starter plan's safety points)
     - Plain Claude works the normal way, with its own command line, so it runs
       in a private repository's job (its logs visible only to the owner), with
       Claude Code's sandbox on, reaching only Python's package site, with no
-      other secret in the job; and the collect step refuses to save anything
-      that contains a credential-shaped text.
+      other secret in the job; the job scans everything plain Claude wrote with
+      gitleaks (pinned, as in Receipts' publisher) and keeps nothing if it finds
+      a secret; the collect step takes only a folder that scan marked.
+    - Plain Claude gets the same turn limit as Receipts' own agent (25), so the
+      two are compared on equal terms.
     - The exact settings are in proof/plain-ai/settings.json, and are confirmed
       with him before the first run, as agreed ("decide how to be more secure
       when we do it").
@@ -39,19 +42,12 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
-CREDENTIAL = re.compile(
-    r"(sk-ant-[A-Za-z0-9_-]{8,}|CLAUDE_CODE_OAUTH_TOKEN\s*=\s*\S+|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,})"
-)
-
-
-def has_credential(text: str) -> bool:
-    return bool(CREDENTIAL.search(text))
+SCANNED = ".secret-scan-passed"  # written by the plain-ai job after gitleaks found nothing in the folder
 
 
 def tests_patch(before: Path, after: Path) -> str:
@@ -94,11 +90,13 @@ def prepare(pull: int, upstream: Path, copy: Path, out: Path) -> int:
 
 
 def collect(before: Path, after: Path, out: Path) -> int:
-    outputs = [p for p in after.rglob("*") if p.is_file() and p.stat().st_size < 5_000_000]
-    for file in outputs:
-        if has_credential(file.read_text(errors="replace")):
-            print(f"refused: something credential-shaped is in {file.relative_to(after)}; nothing saved")
-            return 1
+    # The folder comes from the plain-ai job, which scans everything plain Claude wrote with gitleaks (the same
+    # pinned secret scanner as Receipts' publisher) and marks the folder only when it found nothing.
+    if not (after / SCANNED).is_file():
+        print(
+            f"refused: {after} was not marked as scanned by the plain-ai job's secret scanner; nothing saved"
+        )
+        return 1
     patch = tests_patch(before, after)
     out.mkdir(parents=True, exist_ok=True)
     (out / "tests.patch").write_text(patch)
