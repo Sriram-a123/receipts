@@ -20,7 +20,13 @@ WHY this particular way
       never a verdict (page 02's answer to memory poisoning).
     - It is kept by the publisher, which runs on the main code's side of GitHub,
       so every pull request's publisher can read and extend the same memory.
-    - Old entries are dropped after 30 days, and at most 2,000 are kept.
+    - Only what is read is kept: the entries of the last 7 days (the window the
+      comment counts over), and the spend of the same 7 days, so a person can
+      check a week's AI cost in the same file.
+    - At most 2,000 entries are kept, oldest dropped first. Basis: an entry is
+      at most about 250 bytes (a signature is cut at 200 characters), so the
+      file stays under half a megabyte, which every publisher run downloads and
+      saves again.
 
 EXAMPLE
     memory = remember([], 7, [{"test": "t", "verdict": "flaky, known", "failure": "OSError: address in use"}], "2026-11-29")
@@ -34,9 +40,9 @@ from typing import Any
 
 from receipts.verdicts import failure_signature
 
-KEEP_DAYS = 30
-MAX_ENTRIES = 2000
-WEEK = 7
+WEEK = 7  # page 02: "seen on 3 other pull requests this week"
+KEEP_DAYS = WEEK  # only what is read is kept
+MAX_ENTRIES = 2000  # see the basis above
 
 
 def remember(
@@ -77,7 +83,7 @@ def spent_today(spend: dict[str, Any], day: str) -> float:
 def add_spend(spend: dict[str, Any], day: str, amount: float, key: str) -> dict[str, Any]:
     """Record one commit's AI cost under its own key, so posting the same commit twice never counts it twice.
 
-    Days older than 30 are dropped.
+    Days older than KEEP_DAYS are dropped.
     """
     oldest = (date.fromisoformat(day) - timedelta(days=KEEP_DAYS)).isoformat()
     kept = {

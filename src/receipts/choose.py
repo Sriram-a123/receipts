@@ -91,17 +91,29 @@ class Choice:
         return [] if self.everything else sorted(self.targets)
 
 
-def module_name(path: str) -> str:
-    """'aiohttp/web_response.py' -> 'aiohttp.web_response'; 'aiohttp/__init__.py' -> 'aiohttp'."""
+def import_root(package_prefix: str) -> str:
+    """The folder that imports start from: the one above the package ("" for "aiohttp/", "src" for "src/receipts/")."""
+    parent = PurePosixPath(package_prefix.strip("/")).parent.as_posix()
+    return "" if parent == "." else parent
+
+
+def module_name(path: str, root: str = "") -> str:
+    """'aiohttp/web_response.py' -> 'aiohttp.web_response'; 'aiohttp/__init__.py' -> 'aiohttp'.
+
+    root: the folder imports start from (import_root), left out of the name:
+    'src/receipts/cli.py' with root 'src' -> 'receipts.cli'.
+    """
+    if root and path.startswith(root.rstrip("/") + "/"):
+        path = path[len(root.rstrip("/")) + 1 :]
     parts = list(PurePosixPath(path).with_suffix("").parts)
     if parts[-1] == "__init__":
         parts.pop()
     return ".".join(parts)
 
 
-def imported_modules(path: str, source: str) -> set[str]:
+def imported_modules(path: str, source: str, root: str = "") -> set[str]:
     """The modules a file imports, with relative imports resolved ('from .x import y')."""
-    package_parts = module_name(path).split(".")
+    package_parts = module_name(path, root).split(".")
     if not path.endswith("__init__.py"):
         package_parts = package_parts[:-1]
     found: set[str] = set()
@@ -120,13 +132,13 @@ def imported_modules(path: str, source: str) -> set[str]:
     return found
 
 
-def importers_of(path: str, sources: dict[str, str]) -> list[str]:
-    """Files of the package that import the given file directly."""
-    target = module_name(path)
+def importers_of(path: str, sources: dict[str, str], root: str = "") -> list[str]:
+    """Files of the package that import the given file directly (root: see import_root)."""
+    target = module_name(path, root)
     return sorted(
         other
         for other, source in sources.items()
-        if other != path and target in imported_modules(other, source)
+        if other != path and target in imported_modules(other, source, root)
     )
 
 
@@ -161,7 +173,9 @@ def choose_tests(
     *,
     always_run: list[str],
     widen: int = 0,
+    root: str = "",
 ) -> Choice:
+    """The tests to run, each with its reasons (root: the folder imports start from, see import_root)."""
     choice = Choice()
     test_folders = folders_of_tests(test_map)
     if widen >= 2:
@@ -200,7 +214,7 @@ def choose_tests(
                 why = "a change outside functions, a new function or a new file" if widen < 1 else "widened"
                 for test in _tests_of_file(test_map, mapped_path):
                     choice.add(test, f"runs code in {mapped_path} ({why})")
-                for importer in importers_of(changed.path, sources):
+                for importer in importers_of(changed.path, sources, root):
                     for test in _tests_of_file(test_map, importer):
                         choice.add(test, f"runs code in {importer}, which imports {changed.path}")
 

@@ -44,7 +44,7 @@ from typing import Any
 from coverage import CoverageData
 
 from receipts.changes import CODE, ChangedFile, Changes
-from receipts.choose import choose_tests
+from receipts.choose import choose_tests, import_root
 from receipts.code_map import MODULE, enclosing_function, function_spans
 from receipts.measure import candidate_edits, planted_source
 from receipts.record import context_to_node_id, relative_measured
@@ -98,7 +98,7 @@ def chosen_for(
                           functions=set() if function == MODULE else {function},
                           outside_functions=function == MODULE)  # fmt: skip
     choice = choose_tests(Changes(base="", head="", files=[changed]), {**test_map, "unmapped_tests": []}, [],
-                          sources, always_run=[])  # fmt: skip
+                          sources, always_run=[], root=import_root(test_map.get("package_prefix", "")))  # fmt: skip
     return set(choice.targets)
 
 

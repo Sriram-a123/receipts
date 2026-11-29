@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 
 from receipts.changes import ChangedFile, Changes, find_changes
-from receipts.choose import choose_tests, importers_of, module_name
+from receipts.choose import choose_tests, import_root, importers_of, module_name
 
 FIXTURES = Path(__file__).parent / "fixtures"
 with gzip.open(FIXTURES / "record_1290e69" / "test-map.json.gz", "rt") as _handle:
@@ -251,3 +251,13 @@ def test_a_map_commit_missing_from_the_history_means_every_test_runs(tmp_path, m
     assert choice["everything"] is True
     assert "could not be compared" in choice["reasons_for_everything"][0]
     assert [f["path"] for f in choice["changed_files"]] == ["pkg/a.py"]  # still judged on its own change
+
+
+def test_in_a_src_layout_full_imports_of_the_changed_file_are_found():
+    # Receipts' own layout: the package sits inside src/, and its files import each other by full name.
+    sources = {"src/pkg/__init__.py": "", "src/pkg/core.py": "def f():\n    return 1\n",
+               "src/pkg/cli.py": "from pkg.core import f\n", "src/pkg/other.py": "from .core import f\n"}  # fmt: skip
+    root = import_root("src/pkg/")
+    assert root == "src" and import_root("aiohttp/") == ""
+    assert module_name("src/pkg/core.py", root) == "pkg.core"
+    assert importers_of("src/pkg/core.py", sources, root) == ["src/pkg/cli.py", "src/pkg/other.py"]

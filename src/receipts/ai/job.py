@@ -49,13 +49,14 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from griffe import GriffeError
 
 from receipts.ai.model import Budget, Model, ModelError
 from receipts.ai.note import check_existing_note, gather_facts, write_note
+from receipts.choose import import_root
 from receipts.interface import compare, public_interface
 from receipts.notes import existing_notes
 from receipts.settings import Settings
@@ -109,12 +110,15 @@ def linked_issue(body: str) -> str:
 
 def _interface(inputs: JobInputs) -> dict[str, Any]:
     """Public names added, removed and reshaped (read without running any code)."""
-    package = inputs.settings.package_prefix.strip("/")
+    # The package is the prefix's last folder, found under the folders above it: "aiohttp/" is the package
+    # aiohttp at the top; "src/receipts/" is the package receipts inside src/ (a "src layout").
+    package = PurePosixPath(inputs.settings.package_prefix.strip("/")).name
+    above = Path(import_root(inputs.settings.package_prefix))
     if inputs.old_dir is None:
         return {"added": [], "removed": [], "reshaped": [], "error": "the old code is not available"}
     try:
-        old = public_interface(inputs.old_dir, package)
-        new = public_interface(inputs.new_dir, package)
+        old = public_interface(inputs.old_dir / above, package)
+        new = public_interface(inputs.new_dir / above, package)
     except (GriffeError, ImportError, OSError, SyntaxError, ValueError) as error:  # the note step is told why
         return {"added": [], "removed": [], "reshaped": [], "error": f"{type(error).__name__}: {error}"[:300]}
     result: dict[str, Any] = compare(old, new)

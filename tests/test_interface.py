@@ -8,6 +8,8 @@ WHAT is tested, and WHY
       public name, a new one, a reshaped function, a re-export that disappears,
       and a body-only change (which must reshape nothing, so a bug fix stays
       silent).
+    - A project whose package sits inside src/ ("src layout", Receipts itself):
+      the AI job finds the package under that folder.
 """
 
 from __future__ import annotations
@@ -60,3 +62,17 @@ def test_compare_two_versions(tmp_path: Path):
     assert diff["removed"] == ["pkg.Thing", "pkg.core.gone"]  # the re-export and the function
     assert diff["reshaped"] == ["pkg.core.Thing.run"]  # a new parameter
     assert "pkg.core.fixed" not in diff["reshaped"]  # a body-only change reshapes nothing
+
+
+def test_a_package_inside_src_is_found(tmp_path: Path):
+    from receipts.ai.job import JobInputs, _interface
+    from receipts.settings import BoxSettings, Settings
+
+    for side, extra in (("old", ""), ("new", "\n\ndef added():\n    pass\n")):
+        (tmp_path / side / "src" / "pkg").mkdir(parents=True)
+        (tmp_path / side / "src" / "pkg" / "__init__.py").write_text("def kept():\n    pass\n" + extra)
+    settings = Settings(package_prefix="src/pkg/", box=BoxSettings(image="x@sha256:0", install=["x"]))
+    inputs = JobInputs(run_dir=tmp_path, new_dir=tmp_path / "new", old_dir=tmp_path / "old", record_dir=None,
+                       settings=settings, pull={}, issue_text="", issue_number="")  # fmt: skip
+    found = _interface(inputs)
+    assert found.get("error") is None and found["added"] == ["pkg.added"] and found["removed"] == []

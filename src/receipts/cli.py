@@ -181,6 +181,7 @@ def _choose(args: argparse.Namespace) -> int:
     because of a fault of Receipts' own.
     """
     from receipts.changes import folders_of_tests
+    from receipts.choose import import_root
     from receipts.settings import LEVELS
 
     settings = load_settings(args.settings)
@@ -241,9 +242,8 @@ def _choose(args: argparse.Namespace) -> int:
             sources = {
                 path.as_posix(): path.read_text() for path in Path(settings.package_prefix).rglob("*.py")
             }
-            choice = choose_tests(
-                since_map, test_map, history, sources, always_run=settings.always_run, widen=widen
-            )
+            choice = choose_tests(since_map, test_map, history, sources, always_run=settings.always_run,
+                                  widen=widen, root=import_root(settings.package_prefix))  # fmt: skip
         except Exception as error:  # noqa: BLE001 - any error while choosing means every test runs (page 02)
             choice = Choice()
             choice.run_everything(

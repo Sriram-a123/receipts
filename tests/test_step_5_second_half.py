@@ -261,6 +261,9 @@ def test_failure_memory_counts_other_pull_requests_this_week():
     signature = failure_signature(error)
     assert seen_elsewhere(memory, signature, 9, "2026-11-29") == 1  # pull 7 is older than a week
     assert seen_elsewhere(memory, signature, 8, "2026-11-29") == 0  # its own entry does not count
+    # Only the week that is read is kept: pull 7's entry (8 days old by then) is dropped at the next save.
+    memory = remember(memory, 10, [], "2026-11-28")
+    assert [m["pull"] for m in memory] == [8]
 
 
 def _failure(verdict="caused", test="tests/test_web_response.py::test_last_modified_datetime"):
