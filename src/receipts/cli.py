@@ -167,12 +167,14 @@ def _record(args: argparse.Namespace) -> int:
 def _commit_of(ref: str) -> str | None:
     """The full commit id that a name (HEAD, HEAD^1, a branch, a short id) stands for, or None."""
     done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], capture_output=True,
-                          text=True, check=False)  # fmt: skip
+                          text=True, errors="replace", check=False)  # fmt: skip
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
 def _merge_base(first: str, second: str) -> str | None:
-    done = subprocess.run(["git", "merge-base", first, second], capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        ["git", "merge-base", first, second], capture_output=True, text=True, errors="replace", check=False
+    )
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
@@ -300,7 +302,7 @@ def _old_worktree(base: str, base_dir: Path) -> bool:
     A worktree already there is reused only when it holds that very commit; otherwise it is replaced.
     """
     if (base_dir / ".git").exists():
-        head = subprocess.run(["git", "-C", str(base_dir), "rev-parse", "HEAD"], capture_output=True, text=True,
+        head = subprocess.run(["git", "-C", str(base_dir), "rev-parse", "HEAD"], capture_output=True, text=True, errors="replace",
                               check=False).stdout.strip()  # fmt: skip
         if head and head == _commit_of(base):
             return True
@@ -450,7 +452,7 @@ def _freeze(code_dir: Path, settings: Path) -> Path | None:
     target = code_dir / ".receipts-reruns" / "packages.txt"
     target.parent.mkdir(exist_ok=True)
     done = subprocess.run([*RECEIPTS, "box", "--settings", str(settings), "freeze", "--out", str(target)],
-                          cwd=code_dir, capture_output=True, text=True, check=False)  # fmt: skip
+                          cwd=code_dir, capture_output=True, text=True, errors="replace", check=False)  # fmt: skip
     return target if done.returncode == 0 and target.exists() else None
 
 
@@ -495,7 +497,11 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
         """The file's text at that commit, under its name or its old name; "" where it did not exist yet."""
         for name in dict.fromkeys([path, old_paths.get(path, path)]):
             done = subprocess.run(
-                ["git", "show", f"{commit}:{name}"], capture_output=True, text=True, check=False
+                ["git", "show", f"{commit}:{name}"],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                check=False,
             )
             if done.returncode == 0:
                 return done.stdout
@@ -506,11 +512,11 @@ def _exact_edits(results: list[dict], choice: dict, run_new, replay_new, order: 
     # code: its first parent is the old code and its second parent the pull request's last commit. Outside
     # such a merge, the commits between the old code and the head. find_exact_edit uses them only when the
     # last one holds exactly the tested code (not so if the main code changed the same files meanwhile).
-    parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"], capture_output=True, text=True,
+    parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"], capture_output=True, text=True, errors="replace",
                              check=False).stdout.split()  # fmt: skip
     last = parents[2] if len(parents) == 3 and parents[1] == base else "HEAD"
     shas = subprocess.run(["git", "rev-list", "--reverse", "--first-parent", f"{base}..{last}"],
-                          capture_output=True, text=True, check=False).stdout.split()  # fmt: skip
+                          capture_output=True, text=True, errors="replace", check=False).stdout.split()  # fmt: skip
     commits = [{"sha": sha, **{p: git_text(sha, p) for p in paths}} for sha in shas] if len(shas) > 1 else []
 
     def runner_for(result: dict):
@@ -579,7 +585,7 @@ def _main_settings(repo: str):
     from receipts.settings import SettingsError, parse_settings
 
     done = subprocess.run(["gh", "api", f"repos/{repo}/contents/.github/receipts.toml",
-                           "-H", "Accept: application/vnd.github.raw"], capture_output=True, text=True, check=False)  # fmt: skip
+                           "-H", "Accept: application/vnd.github.raw"], capture_output=True, text=True, errors="replace", check=False)  # fmt: skip
     try:
         return parse_settings(done.stdout) if done.returncode == 0 else None
     except (SettingsError, ValueError):
@@ -712,7 +718,7 @@ def _publish(args: argparse.Namespace) -> int:
     try:
         scan = subprocess.run(  # the full text: it also goes to the run's summary
             ["gitleaks", "stdin", "--no-banner", "--redact", "--exit-code", "1"],
-            input=full, capture_output=True, text=True, check=False,
+            input=full, capture_output=True, text=True, errors="replace", check=False,
         )  # fmt: skip
         scan_code, scan_error = scan.returncode, scan.stderr.strip()[:200]
     except FileNotFoundError:
@@ -821,7 +827,7 @@ def _measure(args: argparse.Namespace) -> int:
             subprocess.run(
                 [*box_cli, "pytest", "--time-limit", str(time_limit(ids, durations)), "--",
                  *single_run_args(base_dir), "-p", "no:cacheprovider", f"--junitxml={report}", *ids],
-                cwd=base_dir, check=False, capture_output=True, text=True,
+                cwd=base_dir, check=False, capture_output=True, text=True, errors="replace",
             )  # fmt: skip
             return _results_by_test(report, ids)
         finally:
@@ -893,7 +899,7 @@ def _find_merged_run(repo: str, commit: str, folder: Path) -> tuple[int | None, 
     """
     from receipts.runs import ARTIFACTS, fetch
 
-    done = subprocess.run(["gh", "api", f"repos/{repo}/commits/{commit}/pulls"], capture_output=True, text=True,
+    done = subprocess.run(["gh", "api", f"repos/{repo}/commits/{commit}/pulls"], capture_output=True, text=True, errors="replace",
                           check=False)  # fmt: skip
     pulls = json.loads(done.stdout or "[]") if done.returncode == 0 else []
     merged = [p for p in pulls if p.get("merged_at")]
@@ -932,7 +938,7 @@ def _ledger(args: argparse.Namespace) -> int:
         from receipts.ledger import applied, objections
 
         done = subprocess.run(["gh", "api", f"repos/{args.repo}/issues/{pull}/comments?per_page=100"],
-                              capture_output=True, text=True, check=False)  # fmt: skip
+                              capture_output=True, text=True, errors="replace", check=False)  # fmt: skip
         entry["objections"] = objections(json.loads(done.stdout) if done.returncode == 0 else [])
         think_file = Path(args.download_dir) / "think" / "think.json"
         if think_file.exists():
@@ -968,7 +974,11 @@ SMALL_CALL_USD = 0.5
 def _fetch_issue(repo: str, number: str) -> str:
     """The linked issue's title and text, read with the job's read-only token; "" if it cannot be read."""
     done = subprocess.run(
-        ["gh", "api", f"repos/{repo}/issues/{number}"], capture_output=True, text=True, check=False
+        ["gh", "api", f"repos/{repo}/issues/{number}"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
     )
     if done.returncode != 0:
         return ""
@@ -1167,7 +1177,7 @@ def _start(args: argparse.Namespace) -> int:
     base = _commit_of(args.base) or ""
     # The [start] settings come from the main code (the old code), so a pull request cannot switch Receipts
     # off for itself; only a pull request that adds Receipts to a project has none there, and uses its own.
-    shown = subprocess.run(["git", "show", f"{base}:{args.settings.as_posix()}"], capture_output=True, text=True,
+    shown = subprocess.run(["git", "show", f"{base}:{args.settings.as_posix()}"], capture_output=True, text=True, errors="replace",
                            check=False) if base else None  # fmt: skip
     try:
         settings = parse_settings(shown.stdout) if shown is not None and shown.returncode == 0 else None
@@ -1176,7 +1186,7 @@ def _start(args: argparse.Namespace) -> int:
     settings = settings or load_settings(args.settings)
     # Both names of a moved file count ("--no-renames"); -z gives every name exactly, never quoted.
     diff = subprocess.run(["git", "diff", "-z", "--name-only", "--no-renames", base, "HEAD"], capture_output=True,
-                          text=True, check=False) if base else None  # fmt: skip
+                          text=True, errors="replace", check=False) if base else None  # fmt: skip
     changed = [n for n in diff.stdout.split("\0") if n] if diff is not None and diff.returncode == 0 else []
     run, reason = should_start(settings.start, pull, changed, action=str(event.get("action", "")),
                                added_label=str((event.get("label") or {}).get("name", "")))  # fmt: skip

@@ -54,7 +54,7 @@ ARTIFACTS = {"pr": "receipts-run", "ai": "receipts-think"}
 
 
 def _gh(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    return subprocess.run(["gh", *args], capture_output=True, text=True, errors="replace", check=False)
 
 
 def runs_for(repo: str, head_sha: str) -> list[dict[str, Any]]:
@@ -139,7 +139,11 @@ def wait_for(
 def code_fingerprint(root: Path, settings: Settings, test_map: dict[str, Any] | None, salt: str) -> str:
     """A hash of everything that can change a result; the files no test reads are left out."""
     done = subprocess.run(  # -z: names exactly as they are, never quoted
-        ["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), "ls-files", "-s", "-z"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=True,
     )
     folders = folders_of_tests(test_map)
     digest = hashlib.sha256()

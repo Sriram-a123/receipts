@@ -160,7 +160,9 @@ def file_kind(
 
 
 def _git(repo: Path, *args: str) -> str:
-    completed = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    completed = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace", check=False
+    )
     if completed.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {completed.stderr.strip()}")
     return completed.stdout

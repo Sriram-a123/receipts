@@ -142,7 +142,17 @@ def main(argv: list[str] | None = None) -> int:
     from receipts.cli import RECEIPTS
 
     run = box_tests_runner([*RECEIPTS, "box", "--settings", str(args.settings.resolve())], args.root, reruns)
-    results = []
+    results: list[dict] = []
+
+    def save() -> None:
+        """The counts and every result so far: written after each bug, so a run that is stopped keeps its work."""
+        summary = {"planted": len(results), "of": len(bugs),
+                   "lines_with_a_hole": sum(1 for r in results if r["holes"]),
+                   "caught": sum(1 for r in results if r.get("caught_by")),
+                   "caught_but_not_chosen": [r for r in results if r.get("missed_by_choice")],
+                   "results": results}  # fmt: skip
+        args.out.write_text(json.dumps(summary, indent=1) + "\n")
+
     for bug in bugs:
         ran = executed[(bug["path"], bug["line"])]
         chosen = chosen_for(bug, args.root, test_map, sources)
@@ -161,14 +171,11 @@ def main(argv: list[str] | None = None) -> int:
             entry["box_error"] = outcome.get("box_error")
             entry["missed_by_choice"] = holes(set(entry["caught_by"]), chosen)
         results.append(entry)
-    summary = {
-        "planted": len(results),
-        "lines_with_a_hole": sum(1 for r in results if r["holes"]),
-        "caught": sum(1 for r in results if r.get("caught_by")),
-        "caught_but_not_chosen": [r for r in results if r.get("missed_by_choice")],
-        "results": results,
-    }
-    args.out.write_text(json.dumps(summary, indent=1) + "\n")
+        save()
+        print(f"{len(results)} of {len(bugs)}: {bug['path']}:{bug['line']} holes {len(entry['holes'])}"
+              + (f", caught by {len(entry.get('caught_by', []))}" if args.go else ""), flush=True)  # fmt: skip
+    save()
+    summary = json.loads(args.out.read_text())
     print(
         json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in summary.items() if k != "results"})
     )

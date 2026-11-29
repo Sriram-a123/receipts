@@ -65,7 +65,11 @@ from receipts.measure import CANNOT_LOAD, OWN_CHECK, PASSES, outcome_of
 def tracked_files(root: Path) -> frozenset[str]:
     """The project's own files: exactly what git tracks (no installed packages, no scratch, no secrets)."""
     done = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, check=False
+        ["git", "-C", str(root), "ls-files", "-z"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
     )
     return (
         frozenset(name for name in done.stdout.split("\0") if name) if done.returncode == 0 else frozenset()

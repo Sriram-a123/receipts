@@ -247,3 +247,16 @@ def test_a_hang_on_the_new_code_only_is_caused_and_on_both_is_the_machine():
                          ran_changed_line=set(), history=[])  # fmt: skip
     assert new_only["verdict"] == CAUSED and both["verdict"] == ENVIRONMENT
     assert both["verdict"] != ALREADY_FAILING
+
+
+def test_a_box_run_that_prints_bytes_that_are_not_text_never_stops_a_step(tmp_path):
+    # Seen on the 200-planted-bugs proof run (29 Nov 2026): a planted bug made a test print byte 0xff, and
+    # reading the box's output stopped the whole step after 111 minutes.
+    import sys
+
+    from receipts.investigate import box_runner, box_tests_runner
+
+    box = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff\\xfe not text'); sys.exit(1)"]
+    passed, text = box_runner(box, tmp_path, tmp_path)("tests/test_a.py::test_x")
+    assert passed is False and "not text" in text
+    assert box_tests_runner(box, tmp_path, tmp_path)(["tests/test_a.py::test_x"], 60)["failed"] == []

@@ -100,7 +100,7 @@ def split_changes(
 
 
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None, check: bool = True) -> str:
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace",
                           env={**os.environ, **(env or {})}, check=False)  # fmt: skip
     if check and done.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()}")
@@ -108,7 +108,7 @@ def _git(repo: Path, *args: str, env: dict[str, str] | None = None, check: bool 
 
 
 def _gh(*args: str) -> str:
-    done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    done = subprocess.run(["gh", *args], capture_output=True, text=True, errors="replace", check=False)
     if done.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args)}: {done.stderr.strip()}")
     return done.stdout
@@ -298,7 +298,7 @@ def with_files(copy: Path, tree: str, files: dict[str, str]) -> str:
         _git(copy, "read-tree", tree, env=env)
         for path, text in files.items():
             blob = subprocess.run(["git", "-C", str(copy), "hash-object", "-w", "--stdin"], input=text,
-                                  capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+                                  capture_output=True, text=True, errors="replace", check=True).stdout.strip()  # fmt: skip
             _git(copy, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
         return _git(copy, "write-tree", env=env)
 

@@ -173,7 +173,7 @@ def _gh(args: list[str], payload: dict[str, Any] | None = None) -> Any:
     completed = subprocess.run(
         ["gh", "api", *args, *(["--input", "-"] if payload is not None else [])],
         input=json.dumps(payload) if payload is not None else None,
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, errors="replace", check=False,
     )  # fmt: skip
     if completed.returncode != 0:
         raise RuntimeError(f"gh api {' '.join(args)} failed: {completed.stderr.strip()}")
@@ -216,7 +216,7 @@ def _all_comments(repo: str, pull_number: int) -> list[dict[str, Any]]:
     from receipts.gh import join_pages
 
     completed = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{pull_number}/comments?per_page=100"],
-                               capture_output=True, text=True, check=False)  # fmt: skip
+                               capture_output=True, text=True, errors="replace", check=False)  # fmt: skip
     if completed.returncode != 0:
         raise RuntimeError(
             f"reading the comments of pull request {pull_number} failed: {completed.stderr.strip()}"

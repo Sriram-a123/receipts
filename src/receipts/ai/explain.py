@@ -363,7 +363,7 @@ class BoxProbe:
         subprocess.run(
             [*self.box_cli, "python", str(folder / "probe_harness.py"), str(probe), str(result),
              "measure" if on_new else "plain"],
-            cwd=workdir, check=False, capture_output=True, text=True,
+            cwd=workdir, check=False, capture_output=True, text=True, errors="replace",
         )  # fmt: skip
         if not result.exists():
             return "the call did not finish", None

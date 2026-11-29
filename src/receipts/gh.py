@@ -79,7 +79,7 @@ def gh_get(path: str, *, paginate: bool = False, items_key: str | None = None) -
     command = ["gh", "api", "-H", "Accept: application/vnd.github+json", path]
     if paginate:
         command.insert(2, "--paginate")
-    completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    completed = subprocess.run(command, capture_output=True, text=True, errors="replace", check=False)
     if completed.returncode != 0:
         raise GitHubReadError(f"gh api {path} failed: {completed.stderr.strip()}")
     if paginate:
@@ -89,7 +89,9 @@ def gh_get(path: str, *, paginate: bool = False, items_key: str | None = None) -
 
 def gh_get_text(path: str) -> str:
     """Read a GitHub API path that answers with plain text, such as a job's log."""
-    completed = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=False)
+    completed = subprocess.run(
+        ["gh", "api", path], capture_output=True, text=True, errors="replace", check=False
+    )
     if completed.returncode != 0:
         raise GitHubReadError(f"gh api {path} failed: {completed.stderr.strip()}")
     return completed.stdout

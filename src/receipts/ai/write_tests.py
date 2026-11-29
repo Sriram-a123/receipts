@@ -447,7 +447,7 @@ class BoxCandidateRunner:
         done = subprocess.run(
             [*self.box_cli, "pytest", "--time-limit", str(seconds), "--", *words,
              "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
-            cwd=workdir, check=False, capture_output=True, text=True,
+            cwd=workdir, check=False, capture_output=True, text=True, errors="replace",
         )  # fmt: skip
         if not report.exists():  # "no result", never a failure (receipts.measure.outcome_of)
             return {t: f"{NO_REPORT}: {(done.stderr or done.stdout)[-300:]}" for t in tests}

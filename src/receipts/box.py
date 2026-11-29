@@ -208,5 +208,10 @@ def single_run_args(workdir: Path, *, keep_coverage: bool = False) -> list[str]:
 
 
 def run_box(command: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
-    """Run one container command; its exit code is returned to the caller unchanged."""
-    return subprocess.run(command, check=False, text=True, capture_output=capture)
+    """Run one container command; its exit code is returned to the caller unchanged.
+
+    Everything that reads a command's output in Receipts reads it with errors="replace": a test (or a planted
+    bug) may print bytes that are not text, and that must never stop a step (the 200-planted-bugs proof run of
+    29 Nov 2026 stopped after 111 minutes on byte 0xff in a box run's output).
+    """
+    return subprocess.run(command, check=False, text=True, errors="replace", capture_output=capture)

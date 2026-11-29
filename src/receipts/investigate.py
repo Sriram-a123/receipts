@@ -264,7 +264,7 @@ def box_runner(
         done = subprocess.run(
             [*box_cli, "pytest", "--time-limit", str(limit), "--", *single_run_args(workdir), "-p",
              "no:cacheprovider", f"--junitxml={report}", test],
-            cwd=workdir, check=False, capture_output=True, text=True,
+            cwd=workdir, check=False, capture_output=True, text=True, errors="replace",
         )  # fmt: skip
         stopped = box_stopped(done.returncode, time.monotonic() - started, limit)
         if stopped:
@@ -292,7 +292,7 @@ def box_tests_runner(box_cli: list[str], workdir: Path, report_dir: Path):
         done = subprocess.run(
             [*box_cli, "pytest", "--time-limit", str(time_limit), "--", *single_run_args(workdir),
              "-p", "no:cacheprovider", f"--junitxml={report}", *tests],
-            cwd=workdir, check=False, capture_output=True, text=True,
+            cwd=workdir, check=False, capture_output=True, text=True, errors="replace",
         )  # fmt: skip
         seconds = round(time.monotonic() - started, 1)
         if box_stopped(
@@ -332,7 +332,7 @@ def box_replay(
         subprocess.run(
             [*box_cli, "pytest", "--time-limit", str(limit), "--", *single_run_args(workdir), "-p",
              "no:cacheprovider", f"--junitxml={report}", f"@{names}"],
-            cwd=workdir, check=False, capture_output=True, text=True,
+            cwd=workdir, check=False, capture_output=True, text=True, errors="replace",
         )  # fmt: skip
         if not report.exists():
             return False
