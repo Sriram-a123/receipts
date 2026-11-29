@@ -79,7 +79,10 @@ ENVIRONMENT_PROBLEMS = {
         r"(MemoryError|Cannot allocate memory|out of memory|OOM ?killed)", re.IGNORECASE
     ),
     "the disk was full": re.compile(r"No space left on device", re.IGNORECASE),
-    "the box ran out of time": re.compile(r"(Timeout >\d+(\.\d+)?s|timed out after \d+)", re.IGNORECASE),
+    # pytest-timeout writes "Timeout (>120.0s)" (as in aiohttp's own CI logs); older versions "Timeout >120.0s".
+    "the box ran out of time": re.compile(
+        r"(Timeout \(?>\d+(\.\d+)?s\)?|timed out after \d+)", re.IGNORECASE
+    ),
 }
 
 
@@ -129,7 +132,10 @@ def give_verdict(evidence: Evidence) -> Verdict:
     fails_every_new = bool(e.new_reruns_passed) and not any(e.new_reruns_passed)
     passes_old = bool(e.old_runs_passed) and all(e.old_runs_passed)
     fails_old = bool(e.old_runs_passed) and not any(e.old_runs_passed)
-    if fails_every_new and passes_old and not e.environment_new:
+    # Row 3 holds even when the failure names a machine problem: such a problem counts as "environment" only
+    # if the old code shows it too (page 02). A change that makes a test run out of memory, or hang, every
+    # time, while the old code passes, is the change's fault.
+    if fails_every_new and passes_old:
         return _verdict(CAUSED, ai_explains=True)
     if fails_every_new and fails_old and not e.environment_new:
         return _verdict(ALREADY_FAILING)

@@ -1,0 +1,4 @@
+2026-08-31T21:29:27.3047769Z [gw2][36m [ 27%] [0m[31mFAILED[0m tests/test_connector.py::test_tcp_connector_do_not_raise_connector_ssl_error[idna fully-qualified domain name] 
+2026-08-31T21:30:02.3252842Z [31mFAILED[0m tests/test_connector.py::[1mtest_tcp_connector_do_not_raise_connector_ssl_error[idna fully-qualified domain name][0m - aiohttp.client_exceptions.ClientConnectorError: Cannot connect to host xn--prklad-4va.localhost.:38069 ssl:<ssl.SSLContext object at 0x7f904c833240> [None]
+2026-10-11T22:35:04.6220989Z [31mFAILED[0m tests/test_connector.py::[1mtest_start_tls_connection_returns_none[0m - Failed: Timeout (>120.0s) from pytest-timeout.
+2026-09-01T00:56:25.0101253Z [gw3][36m [ 20%] [0m[31mFAILED[0m tests/test_connector.py::test_tcp_connector_uses_provided_local_addr 

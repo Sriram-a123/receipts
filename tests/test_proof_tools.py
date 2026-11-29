@@ -142,17 +142,54 @@ def test_readme_table_before_and_after_results(tmp_path):
     assert "- no miss: passed" in block and readme.read_text().count(results_table.START) == 1
 
 
-def test_failed_tests_are_read_from_a_ci_log():
-    log = ("2026-10-02T10:00:00.1Z FAILED tests/test_run_app.py::test_run_app_http - OSError: address in use\n"
-           "2026-10-02T10:00:00.2Z FAILED tests/test_x.py::test_y[a-b]\n")  # fmt: skip
-    assert verdict_cases.failed_tests_in_log(log) == ["tests/test_run_app.py::test_run_app_http",
-                                                      "tests/test_x.py::test_y[a-b]"]  # fmt: skip
+def test_failed_tests_are_read_from_real_ci_log_lines():
+    """aiohttp's real CI lines: timestamps, colour codes, a test name with spaces, pytest-timeout's message."""
+    found = verdict_cases.failed_tests_in_log((FIXTURES / "ci_log" / "excerpt.log").read_text())
+    idna = "tests/test_connector.py::test_tcp_connector_do_not_raise_connector_ssl_error[idna fully-qualified domain name]"
+    assert set(found) == {idna, "tests/test_connector.py::test_start_tls_connection_returns_none",
+                          "tests/test_connector.py::test_tcp_connector_uses_provided_local_addr"}  # fmt: skip
+    assert found[idna].startswith("aiohttp.client_exceptions.ClientConnectorError")
+    assert found["tests/test_connector.py::test_start_tls_connection_returns_none"].startswith(
+        "Failed: Timeout (>120.0s) from pytest-timeout"
+    )
+
+
+def test_real_cases_only_where_the_same_code_passed_elsewhere(tmp_path):
+    log = (FIXTURES / "ci_log" / "excerpt.log").read_text()
+    for run, sha in (("100", "a" * 40), ("200", "b" * 40)):
+        (tmp_path / run).mkdir()
+        (tmp_path / run / "summary.json").write_text(json.dumps({"head_sha": sha, "kind": "failed"}))
+        (tmp_path / run / "attempt-1-job-1.log").write_text(log)
+    (tmp_path / "runs.jsonl").write_text(json.dumps({"head_sha": "a" * 40, "conclusion": "success"}) + "\n")
+    cases, counts = verdict_cases.real_cases(tmp_path)
+    assert counts == {"failed_runs_with_logs": 2, "left_out_cause_unknown": 1}
+    assert {c["commit"] for c in cases} == {"a" * 40}
+    truths = {c["test"]: c["truth"] for c in cases}
+    assert truths["tests/test_connector.py::test_start_tls_connection_returns_none"] == "machine problem"
+    assert truths["tests/test_connector.py::test_tcp_connector_uses_provided_local_addr"] == "flaky"
+    assert verdict_cases.agrees("machine problem", "environment")
+    assert verdict_cases.agrees("machine problem", "flaky, known")
+    assert not verdict_cases.agrees("machine problem", "caused")
+
+
+def test_made_machine_problem_cases_on_both_sides_and_on_the_new_code_only():
+    measure = {"planted": [{"outcome": "caught", "caught_by": ["tests/test_a.py::test_x"], "path": "p", "line": 1,
+                            "operator": "o", "occurrence": 0}]}  # fmt: skip
+    cases = {c["id"]: c for c in verdict_cases.made_cases(7, measure, "base")}
+    assert (
+        cases["made-7-machine"]["truth"] == "environment" and cases["made-7-machine"]["where"] == "main code"
+    )
+    assert cases["made-7-machine-new-only"]["truth"] == "caused"
+    broken = verdict_cases.break_test(
+        "def test_x():\n    assert 1\n", "tests/test_a.py::test_x", "MemoryError"
+    )
+    assert broken.splitlines()[1] == '    raise MemoryError("Receipts proof: a made case")'
 
 
 def test_a_made_already_failing_case_breaks_the_test_at_its_first_line():
     source = "import pytest\n\n\n@pytest.mark.x\ndef test_a(x):\n    assert x\n"
     broken = verdict_cases.break_test(source, "tests/test_m.py::test_a[1]")
-    assert broken.splitlines()[5] == '    raise AssertionError("Receipts proof: a made already-failing case")'
+    assert broken.splitlines()[5] == '    raise AssertionError("Receipts proof: a made case")'
     with pytest.raises(ValueError):
         verdict_cases.break_test(source, "tests/test_m.py::test_missing")
 

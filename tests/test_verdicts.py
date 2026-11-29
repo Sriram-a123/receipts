@@ -75,7 +75,7 @@ def test_environment_needs_the_same_problem_on_the_old_code():
     only_new = Evidence(
         new_reruns_passed=FAIL3, old_runs_passed=[True, True], environment_new="the disk was full"
     )
-    assert give_verdict(only_new).name != ENVIRONMENT
+    assert give_verdict(only_new).name == "caused"  # page 02, row 3: fails every rerun new, passes old
 
 
 def test_which_verdicts_turn_the_mark_red_and_which_the_ai_explains():
@@ -96,6 +96,14 @@ def test_which_verdicts_turn_the_mark_red_and_which_the_ai_explains():
         ("E   MemoryError", "memory ran out"),
         ("OSError: [Errno 28] No space left on device: '/tmp/x'", "the disk was full"),
         ("E   Failed: Timeout >120.0s", "the box ran out of time"),
+        # aiohttp's real CI line (tests/fixtures/ci_log/excerpt.log), as pytest-timeout writes it today:
+        (
+            (
+                "FAILED tests/test_connector.py::test_start_tls_connection_returns_none - Failed: Timeout (>120.0s)"
+                " from pytest-timeout."
+            ),
+            "the box ran out of time",
+        ),
         ("AssertionError: assert 1 == 2", None),
     ],
 )
