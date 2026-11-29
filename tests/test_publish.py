@@ -316,3 +316,26 @@ def test_an_order_failure_seen_on_both_codes_is_explained_in_the_comment(tmp_pat
         "fails after the tests that ran before it in its lane, on the new code and on the old code alike"
         in body
     )
+
+
+def test_a_comment_too_long_for_github_is_cut_at_a_line_with_its_boxes_closed():
+    from receipts.comment import GITHUB_COMMENT_LIMIT, fit_to_github
+
+    head = "### Receipts for the new code `abc1234`\n\n**In short:** many failures.\n\n"
+    patch = "<details><summary>The kept tests, as a patch</summary>\n\n````diff\n" + "+    assert x\n" * 9000
+    body = head + patch + "````\n\n</details>\n"
+    assert len(body) > GITHUB_COMMENT_LIMIT
+    cut = fit_to_github(body, URL)
+    assert len(cut) <= GITHUB_COMMENT_LIMIT and cut.startswith(head)
+    lines = cut.splitlines()
+    assert lines.count("````") == 1 and cut.count("</details>") == 1  # the box and the details are closed
+    assert cut.rstrip().endswith(f"the full text is in [the run's summary]({URL}).")
+    assert fit_to_github(head, URL) == head  # a comment that fits is never touched
+
+
+def test_every_failure_group_is_shown_when_it_fits(tmp_path):
+    groups = [
+        _caused(f"tests/test_web_response.py::test_{n}", failure=f"KeyError: 'k{n}'") for n in range(25)
+    ]
+    body = render(load_run(_run_dir(tmp_path, BROKEN, groups)), _context())
+    assert all(f"test_{n}`" in body for n in range(25))  # no count of Receipts' own; GitHub's limit decides

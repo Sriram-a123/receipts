@@ -600,7 +600,7 @@ def _publish(args: argparse.Namespace) -> int:
     """Step 9. Fail-open: any problem means no comment and a reason in the run's summary, never a red mark."""
     from datetime import date
 
-    from receipts.comment import Context, needs_attention, render
+    from receipts.comment import Context, fit_to_github, needs_attention, render_full
     from receipts.memory import add_spend, remember, seen_elsewhere
     from receipts.verdicts import failure_signature
 
@@ -700,15 +700,18 @@ def _publish(args: argparse.Namespace) -> int:
         author_can_write=author_can_write(args.repo, pull) if pull else None,
         test_settings_file=config.group(1) if config else None,
     )
-    body = render(run, context)
+    full = render_full(run, context)
+    body = fit_to_github(
+        full, context.run_url
+    )  # GitHub's limit for one comment; the full text goes to the summary
     if args.out:
         args.out.write_text(body)
     # The secret scan: nothing that looks like a key or password is ever posted. If the scanner is
     # missing, nothing is posted either; only a local preview (--dry-run) may go on without it.
     try:
-        scan = subprocess.run(
+        scan = subprocess.run(  # the full text: it also goes to the run's summary
             ["gitleaks", "stdin", "--no-banner", "--redact", "--exit-code", "1"],
-            input=body, capture_output=True, text=True, check=False,
+            input=full, capture_output=True, text=True, check=False,
         )  # fmt: skip
         scan_code, scan_error = scan.returncode, scan.stderr.strip()[:200]
     except FileNotFoundError:
@@ -725,9 +728,12 @@ def _publish(args: argparse.Namespace) -> int:
     when = settings.comment_when if settings else "always"
     if when == "never" or (when == "when_needed" and not needs_attention(run, context)
                            and existing_comment(args.repo, pull) is None):  # fmt: skip
-        log(f"Receipts' comment, kept in this log (settings [comment] when = {when}):\n\n{body}")
+        log(f"Receipts' comment, kept in this log (settings [comment] when = {when}):\n\n{full}")
     else:
         print(f"comment {post_or_update(args.repo, pull, body)} on pull request {pull}")
+        if body != full and summary:
+            with summary.open("a") as handle:
+                handle.write(f"## Receipts' comment in full\n\n{full}\n")
     if args.memory_out:
         args.memory_out.mkdir(parents=True, exist_ok=True)
         updated = remember(memory, pull, run.investigation, today)
@@ -952,8 +958,9 @@ def _ledger(args: argparse.Namespace) -> int:
 
 
 # One small call (a claim list, a sentence check, an explanation) may spend at most this much. Basis: such a
-# call reads at most about 30,000 tokens and writes about 2,000; at Claude Sonnet 5.5's list price ($2 and $10
-# per million, page 02) that is about $0.08, so $0.50 stops only a call that has gone wrong.
+# call reads at most about 40,000 tokens (a pull request's and an issue's text are each at most 65,536
+# characters on GitHub, and the change at most step 7's size limit) and writes about 2,000; at Claude Sonnet
+# 5.5's list price ($2 and $10 per million, page 02) that is about $0.10, so $0.50 stops only a call gone wrong.
 SMALL_CALL_USD = 0.5
 
 

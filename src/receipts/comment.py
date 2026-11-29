@@ -43,9 +43,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 MARKER = "<!-- receipts:comment -->"
-MAX_FAILURE_GROUPS = 20
 MAX_NOT_CAUGHT_SHOWN = 3  # page 02, step 6: "at most three such bugs are shown"
-MAX_ROWS = 10
+# GitHub refuses a longer comment ("Body is too long (maximum is 65536 characters)"). Everything is shown, in the
+# order of importance; whatever does not fit is cut at a line by fit_to_github, and the full text goes to the
+# run's summary (receipts publish), so a large result never means no comment at all.
+GITHUB_COMMENT_LIMIT = 65_536
 PARTS_TO_OBJECT = (
     "tests",
     "existing",
@@ -258,7 +260,7 @@ def _tests_part(run: Any, context: Context) -> list[str]:
         if rows:
             lines += ["", "What this change does, proven by a test (before, after):", "",
                       "| Before | After | Said in the pull request? | Test |", "|---|---|---|---|"]  # fmt: skip
-            for row in rows[:MAX_ROWS]:
+            for row in rows:
                 said = f'Yes: "{prose(row.get("sentence", ""), 160)}"' if row.get("said") else "**No**"
                 lines.append(f"| {prose(row.get('before'), 160)} | {prose(row.get('after'), 160)} | {said} |"
                              f" {code(row.get('test'), 80)} |")  # fmt: skip
@@ -268,7 +270,7 @@ def _tests_part(run: Any, context: Context) -> list[str]:
                 "Guards added (they pass before and after, and catch a planted bug no existing test caught):"
             )
             lines += ["", heading, "", "| Test | The planted bug it catches |", "|---|---|"]
-            for test in guards[:MAX_ROWS]:
+            for test in guards:
                 catches = "; ".join(
                     f"{code(c.get('path'), 80)} line {_int(c.get('line'))}: {code(c.get('before'), 80)} turned"
                     f" into {code(c.get('after'), 80)}" for c in test.get("catches", [])[:2]
@@ -538,7 +540,7 @@ def _failures_part(run: Any, context: Context) -> list[str]:
     lines = [f"{len(run.investigation)} failure(s): {summary}.", ""]
     from receipts.verdicts import failure_signature
 
-    for verdict, error, members in failure_groups(run.investigation)[:MAX_FAILURE_GROUPS]:
+    for verdict, error, members in failure_groups(run.investigation):
         words = VERDICT_WORDS.get(verdict, "Undetermined")
         link = _link(words, "investigate", context.links)
         if len(members) == 1:
@@ -668,7 +670,45 @@ def _footer(run: Any, context: Context) -> str:
 # ----------------------------------------------------------------------------- the whole comment
 
 
+_FENCE = re.compile(r"^(`{3,})")
+
+
+def fit_to_github(body: str, run_url: str) -> str:
+    """The comment as GitHub accepts it: whole if it fits; otherwise cut after the last line that fits, with an
+    open code box and open <details> closed, and a last line saying where the full text is."""
+    if len(body) <= GITHUB_COMMENT_LIMIT:
+        return body
+    where = (
+        f"[the run's summary]({run_url})"
+        if run_url.startswith("https://github.com/")
+        else "the run's summary"
+    )
+    note = (f"\n\n…the rest did not fit in one GitHub comment ({GITHUB_COMMENT_LIMIT:,} characters); the full text"
+            f" is in {where}.\n")  # fmt: skip
+    lines = body.splitlines(keepends=True)
+    kept, closers, size, fence, details = 0, "", 0, "", 0
+    for index, line in enumerate(lines):
+        size += len(line)
+        opening = _FENCE.match(line.strip())
+        if fence and line.strip().startswith(fence) and set(line.strip()) == {"`"}:
+            fence = ""  # the box's closing fence (at least as long as its opening one)
+        elif not fence and opening:
+            fence = opening.group(1)
+        elif not fence:
+            details += line.count("<details>") - line.count("</details>")
+        ending = (f"{fence}\n" if fence else "") + "</details>\n" * max(0, details)
+        if size + len(ending) + len(note) > GITHUB_COMMENT_LIMIT:
+            break
+        kept, closers = index + 1, ending
+    return "".join(lines[:kept]) + closers + note
+
+
 def render(run: Any, context: Context) -> str:
+    """The comment as it is posted (receipts.comment.fit_to_github); render_full gives every line of it."""
+    return fit_to_github(render_full(run, context), context.run_url)
+
+
+def render_full(run: Any, context: Context) -> str:
     head = code(context.head_sha[:7])
     base = str(run.choice.get("base", ""))[:7]
     if not needs_attention(run, context):
