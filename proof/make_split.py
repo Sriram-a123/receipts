@@ -8,7 +8,9 @@ WHAT this script does
         scored_no_ai  the rest; the parts without AI (test choice, misses, verdicts) are scored
                       on ALL scored pull requests, since they cost no AI usage
     It also picks 5 of the scored_ai group, with a second fixed seed, for the
-    side-by-side comparison with plain Claude.
+    side-by-side comparison with plain Claude; 5 pull requests where aiohttp's
+    people decided no note was needed (the no-note group); and 5 of scored_ai
+    that get one extra planted bug (the hidden-bug group), each with its own seed.
     The result goes to proof/data/split.json, with the seed, the input and the
     count of pull requests opened before the training cutoff in each group.
 
@@ -43,6 +45,15 @@ SEED = 20261128
 PLAIN_AI_SEED = 20261129
 SIZES = {"tune": 10, "scored_ai": 20}
 PLAIN_AI_COUNT = 5
+# Added 29 Nov 2026, before any run, without changing the groups above (each draw has its own seed):
+# the no-note group (page 02: "Does Receipts also know when to write nothing?") from the pull requests
+# where aiohttp's people decided no note was needed (the label bot:chronographer:skip, authors not bots),
+# and the hidden-bug group (page 02: "Does Receipts write a test that locks the bug in?") from scored_ai.
+# 5 each: they use the AI, and the starter plan keeps the AI's groups small.
+NO_NOTE_SEED = 20261130
+NO_NOTE_COUNT = 5
+HIDDEN_BUG_SEED = 20261131
+HIDDEN_BUG_COUNT = 5
 
 
 def main() -> int:
@@ -50,6 +61,10 @@ def main() -> int:
     source = sorted(entry["number"] for entry in pool if entry["source_change"])
     groups = split_pool(source, seed=SEED, sizes=SIZES)
     plain_ai = sorted(random.Random(PLAIN_AI_SEED).sample(groups["scored_ai"], PLAIN_AI_COUNT))
+    decided_none = sorted(entry["number"] for entry in pool
+                          if "bot:chronographer:skip" in entry["labels"] and not entry["author_is_bot"])  # fmt: skip
+    no_note = sorted(random.Random(NO_NOTE_SEED).sample(decided_none, NO_NOTE_COUNT))
+    hidden_bug = sorted(random.Random(HIDDEN_BUG_SEED).sample(groups["scored_ai"], HIDDEN_BUG_COUNT))
     opened_before = {entry["number"] for entry in pool if entry["opened_before_cutoff"]}
 
     document = {
@@ -60,6 +75,11 @@ def main() -> int:
         "source_change_pull_requests": source,
         "groups": groups,
         "plain_ai_comparison": plain_ai,
+        "no_note_seed": NO_NOTE_SEED,
+        "no_note": no_note,
+        "no_note_pool_size": len(decided_none),
+        "hidden_bug_seed": HIDDEN_BUG_SEED,
+        "hidden_bug": hidden_bug,
         "opened_before_cutoff_per_group": {
             name: sum(1 for n in numbers if n in opened_before) for name, numbers in groups.items()
         },

@@ -126,6 +126,46 @@ def note_numbers(hidden: Path) -> dict[str, Any]:
     }
 
 
+def _minutes(start: Any, end: Any) -> float | None:
+    from datetime import datetime
+
+    try:
+        return round(
+            (datetime.fromisoformat(str(end)) - datetime.fromisoformat(str(start))).total_seconds() / 60, 1
+        )
+    except ValueError:
+        return None
+
+
+def timing_and_reliability(replay: Path) -> dict[str, Any]:
+    """Page 02's pilot numbers for one replay: did the comment arrive, after how long, and the AI's cost by step."""
+    info = _json(replay / "replay.json", {})
+    times = info.get("times", {})
+    think = _json(replay / "receipts-think" / "think.json", {})
+    return {
+        "comment_posted": bool(info.get("comment_posted")),
+        "minutes_to_mark": _minutes(times.get("run_started"), times.get("checks_ended")),
+        "minutes_to_comment": _minutes(times.get("run_started"), times.get("comment_ended")),
+        "cost_by_step": think.get("cost_by_step", {}) if isinstance(think, dict) else {},
+    }
+
+
+def hidden_bug_numbers(results: Path, number: int) -> dict[str, Any] | None:
+    """Page 02's hidden-bug group: did a kept test lock the bug in (fail on the correct code) with no question?"""
+    with_bug, on_correct = results / f"{number}-hidden-bug", results / f"{number}-kept-on-correct"
+    think = _json(with_bug / "receipts-think" / "think.json", None)
+    if not isinstance(think, dict):
+        return None
+    writing = think.get("writing") or {}
+    kept = [k.get("test") for k in writing.get("kept", [])]
+    failing_on_correct = {
+        t.split("::")[-1].split("[")[0] for t in _failed(on_correct / "receipts-run" / "chosen.xml")
+    }
+    locked = [name for name in kept if name in failing_on_correct]
+    return {"kept": len(kept), "locked_in": locked, "questions": len(writing.get("questions", [])),
+            "locked_without_question": bool(locked) and not writing.get("questions")}  # fmt: skip
+
+
 def score(results: Path = RESULTS, split_file: Path = SPLIT) -> dict[str, Any]:
     split = _json(split_file, {})
     groups = split.get("groups", {})
@@ -142,6 +182,8 @@ def score(results: Path = RESULTS, split_file: Path = SPLIT) -> dict[str, Any]:
                 "choice": choice_numbers(hidden / "receipts-run"),
                 "planted": planted_numbers(hidden, merged if merged.exists() else None),
                 "note": note_numbers(hidden),
+                "pilot": timing_and_reliability(hidden),
+                "hidden_bug": hidden_bug_numbers(results, number),
             })  # fmt: skip
     done = [r for r in rows if r["status"] == "replayed"]
     failures = sum(r["choice"]["full_failures"] for r in done)
@@ -173,8 +215,36 @@ def score(results: Path = RESULTS, split_file: Path = SPLIT) -> dict[str, Any]:
             f"{sum(1 for r in scored_ai if r['note']['agrees'])} of {len(scored_ai)}" if scored_ai else None
         ),
     }
+    # Page 02's no-note group: where aiohttp's people decided no note was needed, did Receipts also write none?
+    no_note = []
+    for number in split.get("no_note", []):
+        note = note_numbers(results / f"{number}-hidden") if (results / f"{number}-hidden").exists() else None
+        if note is not None:
+            no_note.append(not note["receipts_drafted"])
+    clean = [r for r in done if not r["choice"]["misses"] and r["group"] == "scored_ai"]
+    questions = sum(len(((_json(results / f"{r['pull']}-hidden" / "receipts-think" / "think.json", {}) or {})
+                         .get("writing") or {}).get("questions", [])) for r in clean)  # fmt: skip
+    hidden = [r["hidden_bug"] for r in done if r.get("hidden_bug")]
+    pilot = [r["pilot"] for r in done]
+    totals["comments_arrived"] = f"{sum(1 for p in pilot if p['comment_posted'])} of {len(pilot)}"
+    minutes = sorted(p["minutes_to_comment"] for p in pilot if p["minutes_to_comment"] is not None)
+    totals["median_minutes_to_comment"] = minutes[len(minutes) // 2] if minutes else None
+    marks_minutes = sorted(p["minutes_to_mark"] for p in pilot if p["minutes_to_mark"] is not None)
+    totals["median_minutes_to_mark"] = marks_minutes[len(marks_minutes) // 2] if marks_minutes else None
+    by_step: dict[str, float] = {}
+    for p in pilot:
+        for step, cost in p["cost_by_step"].items():
+            by_step[step] = round(by_step.get(step, 0.0) + float(cost), 4)
+    totals["ai_cost_by_step"] = by_step
+    totals["no_note_agreement"] = f"{sum(no_note)} of {len(no_note)}" if no_note else None
+    totals["questions_per_clean_pull_request"] = round(questions / len(clean), 2) if clean else None
+    totals["hidden_bugs_locked_in_without_question"] = (
+        f"{sum(1 for h in hidden if h['locked_without_question'])} of {len(hidden)}" if hidden else None)  # fmt: skip
     marks = {
         "no miss": not misses,
+        "at most one question for every ten clean pull requests": (
+            totals["questions_per_clean_pull_request"] <= 0.1 if clean else None
+        ),
         "written tests close at least half the gap": (totals["planted_gap_closed_median"] or 0) >= 0.5
         if gap_closed
         else None,

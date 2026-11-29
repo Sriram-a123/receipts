@@ -221,3 +221,71 @@ def test_plain_claude_outputs_are_checked_and_its_tests_become_a_patch(tmp_path)
     (after / "tests" / "test_new.py").write_text("def test_new():\n    assert 1\n")
     patch = plain_ai.tests_patch(before, after)
     assert "+++ b/tests/test_new.py" in patch and "test_a.py" not in patch
+
+
+import judge_notes
+import planted_200
+
+SAMPLE = FIXTURES / "sample_last_modified"
+
+
+def test_planted_200_reads_real_coverage_and_picks_the_same_bugs_every_time():
+    executed = planted_200.lines_run(SAMPLE / "coverage.sqlite", SAMPLE, "aiohttp/")
+    assert executed[("aiohttp/web_response.py", 262)]  # the setter's first line, run by its tests
+    first = planted_200.pick(
+        SAMPLE, executed, count=5
+    )  # the 12 recorded tests run 9 lines that allow an edit
+    assert first == planted_200.pick(SAMPLE, executed, count=5) and len(first) == 5
+    assert len({(b["path"], b["line"]) for b in first}) == 5  # one bug per line
+    assert all(b["path"] == "aiohttp/web_response.py" for b in first)  # the only source file in the fixture
+
+
+def test_planted_200_finds_a_hole_in_the_map():
+    chosen = {"tests/test_a.py::test_x", "tests/test_b.py"}
+    ran = {"tests/test_a.py::test_x[1]", "tests/test_b.py::test_y", "tests/test_c.py::test_z"}
+    assert planted_200.holes(ran, chosen) == ["tests/test_c.py::test_z"]
+
+
+def test_planted_200_asks_step_3_for_one_changed_line():
+    test_map = {"tests": ["tests/test_web_response.py::test_last_modified_reset"],
+                "functions": {"aiohttp/web_response.py::StreamResponse.last_modified#setter": [0]}}  # fmt: skip
+    bug = {"path": "aiohttp/web_response.py", "line": 262, "operator": "o", "occurrence": 0}
+    chosen = planted_200.chosen_for(bug, SAMPLE, test_map, sources={})
+    assert chosen == {"tests/test_web_response.py::test_last_modified_reset"}
+
+
+def test_the_blind_judge_never_knows_which_note_is_which():
+    from receipts.ai.model import StandInModel
+
+    pair = {"pull": 13001, "author": "Fixed X.", "receipts": "Fixed X for users.", "title": "t", "text": "b"}
+    note_a, note_b, receipts_is_a = judge_notes.blind(pair)
+    assert judge_notes.blind(pair) == (note_a, note_b, receipts_is_a)  # the same draw every time
+    model = StandInModel([{"better": "A", "reason": "clearer"}])
+    judged = judge_notes.judge(model, [pair])
+    assert judged[0]["preferred"] == ("receipts" if receipts_is_a else "author")
+    shown = json.dumps(model.questions[0]["material"])
+    assert "Receipts" not in shown and "author" not in shown  # nothing says whose note is whose
+    sheet, key = judge_notes.sheet_for_a_person([pair])
+    assert "Receipts" not in sheet and key == {
+        "13001": "A is Receipts' draft" if receipts_is_a else "B is Receipts' draft"
+    }
+
+
+def test_scores_for_the_pilot_and_the_hidden_bug_group(tmp_path):
+    _saved_replay(tmp_path, 101)
+    (tmp_path / "101-hidden" / "replay.json").write_text(json.dumps({"comment_posted": True, "times": {
+        "run_started": "2026-11-29T10:00:00Z", "checks_ended": "2026-11-29T10:04:00Z",
+        "comment_ended": "2026-11-29T10:11:00Z"}}))  # fmt: skip
+    bug = tmp_path / "101-hidden-bug" / "receipts-think"
+    bug.mkdir(parents=True)
+    (bug / "think.json").write_text(json.dumps({"writing": {"kept": [{"test": "test_last_modified_timestamp"}],
+                                                            "questions": []}}))  # fmt: skip
+    correct = tmp_path / "101-kept-on-correct" / "receipts-run"
+    correct.mkdir(parents=True)
+    shutil.copyfile(FIXTURES / "broken_setter" / "junit.xml", correct / "chosen.xml")  # it fails there
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"groups": {"scored_ai": [101]}}))
+    totals = score.score(tmp_path, split)["totals"]
+    assert totals["comments_arrived"] == "1 of 1"
+    assert totals["median_minutes_to_mark"] == 4.0 and totals["median_minutes_to_comment"] == 11.0
+    assert totals["hidden_bugs_locked_in_without_question"] == "1 of 1"

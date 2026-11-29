@@ -221,6 +221,23 @@
   13509,
   13821
  ],
+ "no_note_seed": 20261130,
+ "no_note": [
+  13128,
+  13297,
+  13560,
+  13565,
+  14202
+ ],
+ "no_note_pool_size": 47,
+ "hidden_bug_seed": 20261131,
+ "hidden_bug": [
+  13393,
+  13415,
+  13821,
+  13950,
+  14365
+ ],
  "opened_before_cutoff_per_group": {
   "tune": 2,
   "scored_ai": 1,

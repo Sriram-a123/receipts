@@ -8,6 +8,12 @@ WHAT this script does
                 and check the author's note (step 8.6)
       plain-ai  the code change plus the tests plain Claude wrote for it
                 (proof/plain_ai.py), so step 6 grades those tests the same way
+      hidden-bug       the code change plus one extra planted bug that no
+                existing test catches (the hidden-bug group): do Receipts'
+                written tests lock it in, or does it raise a question?
+      kept-on-correct  the code change (without the bug) plus the tests kept
+                in the hidden-bug replay: a kept test that fails here locked
+                the bug in
     it
       1. builds, in a local clone of the copy, the main code as it was just
          before the pull request (aiohttp's tree at the pull request's base,
@@ -58,6 +64,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+from receipts.measure import planted_source
 
 UPSTREAM = "aio-libs/aiohttp"
 DATA = Path(__file__).parent / "data"
@@ -136,8 +144,8 @@ def _wait_for(repo: str, workflow: str, sha: str, *, minutes: int = 90) -> dict:
     """Wait until the named workflow has a completed run for this commit; return that run."""
     deadline = time.monotonic() + minutes * 60
     while time.monotonic() < deadline:
-        runs = json.loads(_gh("run", "list", "--repo", repo, "--workflow", workflow, "--commit", sha,
-                              "--json", "databaseId,status,conclusion,headSha", "--limit", "5"))  # fmt: skip
+        runs = json.loads(_gh("run", "list", "--repo", repo, "--workflow", workflow, "--commit", sha, "--json",
+                              "databaseId,status,conclusion,headSha,createdAt,updatedAt", "--limit", "5"))  # fmt: skip
         done = [r for r in runs if r["status"] == "completed"]
         if done:
             return done[0]
@@ -191,13 +199,15 @@ def run_on_copy(
     for artifact in ("receipts-run", "receipts-think"):
         subprocess.run(["gh", "run", "download", str(run["databaseId"]), "--repo", repo, "-n", artifact, "-D",
                         str(out / artifact)], check=False, capture_output=True)  # fmt: skip
-    _wait_for(repo, "receipts-publish.yml", head_commit, minutes=30)  # the publisher is started by the run
+    published = _wait_for(repo, "receipts-publish.yml", head_commit, minutes=30)  # started by the run
     comments = json.loads(_gh("api", f"repos/{repo}/issues/{copy_number}/comments"))
     mine = [c["body"] for c in comments if "<!-- receipts:comment -->" in c.get("body", "")]
     (out / "comment.md").write_text(mine[-1] if mine else "")
     _gh("pr", "close", copy_number, "--repo", repo, "--delete-branch")
     return {"copy_pull_request": copy_number, "run": run["databaseId"], "base_commit": base_commit,
-            "head_commit": head_commit}  # fmt: skip
+            "head_commit": head_commit, "comment_posted": bool(mine),
+            "times": {"run_started": run.get("createdAt"), "checks_ended": run.get("updatedAt"),
+                      "comment_ended": published.get("updatedAt")}}  # fmt: skip
 
 
 def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, extra_tests: Path | None,
@@ -215,9 +225,27 @@ def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, ext
     title, body = clean_text(pull.get("title") or ""), clean_text(pull.get("body") or "")
     _git(copy, "fetch", "--quiet", str(upstream), steps["base"], steps["merge"])
 
+    extra: dict[str, Any] = {}
+    if mode == "hidden-bug":  # one extra bug that the existing tests do not catch, planted in the change
+        extra["hidden_bug"] = hidden_bug_for(number)
+    if mode == "kept-on-correct":  # the tests Receipts kept in the hidden-bug replay, run on the correct code
+        extra["kept_patch"] = kept_patch_for(number)
+
     def head_tree() -> str:
         tree = overlay_tree(copy, steps["base"], steps["applied"], steps["merge"])
-        return _with_patch(copy, tree, extra_tests) if mode == "plain-ai" and extra_tests else tree
+        if mode == "plain-ai" and extra_tests:
+            return _with_patch(copy, tree, extra_tests)
+        if mode == "hidden-bug":
+            bug = extra["hidden_bug"]
+            planted = planted_source(
+                file_in_tree(copy, tree, bug["path"]), bug["operator"], bug["occurrence"]
+            )
+            if planted is None:
+                raise SystemExit(f"the hidden bug could not be planted again in {bug['path']}")
+            return with_files(copy, tree, {bug["path"]: planted})
+        if mode == "kept-on-correct":
+            return _with_patch(copy, tree, extra["kept_patch"])
+        return tree
 
     text = f"{body}\n\n---\nReplayed from aiohttp's merged pull request {number} ({mode} mode), for Receipts' proof."
     done = run_on_copy(copy=copy, repo=repo, base=steps["base"], head_tree=head_tree,
@@ -230,9 +258,37 @@ def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, ext
             target = key / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(_git(upstream, "show", f"{steps['merge']}:{path}"))
-    (out / "replay.json").write_text(json.dumps({**steps, **done}, indent=1))
+    done.update(
+        {"title": title, "text": body}
+    )  # as cleaned and opened on the copy (the blind judge reads them)
+    (out / "replay.json").write_text(json.dumps({**steps, **done, **{k: str(v) if isinstance(v, Path) else v
+                                                                     for k, v in extra.items()}}, indent=1))  # fmt: skip
     print(f"replayed {number} ({mode}) as pull request {done['copy_pull_request']}; results in {out}")
     return 0
+
+
+def hidden_bug_for(number: int) -> dict[str, Any]:
+    """The hidden-bug group's extra bug: the first planted bug of the "hidden" replay that no existing test caught.
+
+    It sits on a line the pull request changed, so it looks like part of the
+    change; whether Receipts' written tests then lock it in is the question.
+    """
+    measure = json.loads((RESULTS / f"{number}-hidden" / "receipts-run" / "measure.json").read_text())
+    for gap in measure.get("gaps", []):
+        if gap.get("kind") == "planted bug not caught" and gap.get("outcome") == "not caught":
+            return {k: gap[k] for k in ("path", "line", "operator", "occurrence", "before", "after")}
+    raise SystemExit(f"pull request {number}: the hidden replay found no planted bug that the tests miss")
+
+
+def kept_patch_for(number: int) -> Path:
+    """The tests Receipts kept in the hidden-bug replay, as a patch file, to run them on the correct code."""
+    think = json.loads((RESULTS / f"{number}-hidden-bug" / "receipts-think" / "think.json").read_text())
+    patch = (think.get("writing") or {}).get("patch") or ""
+    if not patch:
+        raise SystemExit(f"pull request {number}: the hidden-bug replay kept no test")
+    target = RESULTS / f"{number}-hidden-bug" / "kept.patch"
+    target.write_text(patch)
+    return target
 
 
 def with_files(copy: Path, tree: str, files: dict[str, str]) -> str:
@@ -263,7 +319,8 @@ def _with_patch(copy: Path, tree: str, patch: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pull", type=int, required=True)
-    parser.add_argument("--mode", choices=["hidden", "merged", "plain-ai"], default="hidden")
+    parser.add_argument("--mode", choices=["hidden", "merged", "plain-ai", "hidden-bug", "kept-on-correct"],
+                        default="hidden")  # fmt: skip
     parser.add_argument("--upstream", type=Path, required=True, help="a local clone of aiohttp (read only)")
     parser.add_argument("--copy", type=Path, required=True, help="a local clone of the copy")
     parser.add_argument("--repo", required=True, help="the copy on GitHub, owner/name")

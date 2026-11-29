@@ -89,6 +89,7 @@ class JobParts:
     write_round: Callable[[dict[str, Any]], dict[str, Any]]  # step 7.2, one round; given the flow state
     check_round: Callable[[dict[str, Any]], dict[str, Any]]  # step 7.3, gates; given the flow state
     log: list[str] = field(default_factory=list)
+    costs: dict[str, float] = field(default_factory=dict)  # what each step spent (page 02: cost per step)
 
 
 def read_json(path: Path, default: Any = None) -> Any:
@@ -290,12 +291,26 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
         )
         return {"note": note}
 
+    def costed(
+        name: str, step: Callable[[dict[str, Any]], dict[str, Any]]
+    ) -> Callable[[dict[str, Any]], dict[str, Any]]:
+        """The step, with what it spent added to its own line of the costs."""
+
+        def run(state: dict[str, Any]) -> dict[str, Any]:
+            before = parts.budget.spent_usd
+            try:
+                return step(state)
+            finally:
+                parts.costs[name] = round(parts.costs.get(name, 0.0) + parts.budget.spent_usd - before, 4)
+
+        return run
+
     return {
         "fetch_evidence": fetch_evidence,
-        "explain_failures": explain_failures,
-        "write_tests": write_tests,
-        "check_tests": check_tests,
-        "write_note": write_note_step,
+        "explain_failures": costed("explain_failures", explain_failures),
+        "write_tests": costed("write_tests", write_tests),
+        "check_tests": costed("check_tests", check_tests),
+        "write_note": costed("write_note", write_note_step),
     }
 
 
@@ -314,6 +329,7 @@ def run_ai_job(inputs: JobInputs, parts: JobParts, *, real_calls: bool) -> dict[
     return {
         "real_calls": real_calls,
         "cost_usd": round(parts.budget.spent_usd, 4),
+        "cost_by_step": parts.costs,
         "budget_usd": parts.budget.limit_usd,
         "explanations": state.get("explanations", []),
         "writing": state.get("writing", {}),

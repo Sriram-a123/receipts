@@ -172,7 +172,7 @@ def own_test_results(
 # ---------------------------------------------------------------- 6.2 plant bugs in the changed lines
 
 
-def _candidates(source: str, lines: set[int]) -> list[tuple[str, int, int]]:
+def candidate_edits(source: str, lines: set[int]) -> list[tuple[str, int, int]]:
     """(operator, occurrence, line) for every edit cosmic-ray can make that starts on one of the lines."""
     import cosmic_ray.plugins  # the optional "measure" group
     from cosmic_ray.ast import ast_nodes, get_ast
@@ -212,7 +212,7 @@ def plan_planted_bugs(
     for path, lines in sorted(changed_lines.items()):
         if path not in sources or not lines:
             continue
-        for operator, occurrence, line in _candidates(sources[path], set(lines)):
+        for operator, occurrence, line in candidate_edits(sources[path], set(lines)):
             by_line.setdefault((path, line), []).append((operator, occurrence))
             total += 1
     keys = sorted(by_line)
