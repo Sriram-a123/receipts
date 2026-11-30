@@ -259,6 +259,35 @@ def test_gaps_and_grade():
     )
 
 
+def test_only_lines_that_can_run_are_listed_as_run_by_no_test():
+    # The lines of the demo copy's pull request 9 (30 Nov 2026): a new branch of the last_modified setter, with two
+    # comment lines and a call that spans three lines. Its comment listed the comments and the closing bracket as
+    # lines "no test runs", and kept listing them under the test Receipts had written for the branch.
+    source = (
+        "def set_last_modified(headers, value):\n"
+        "    if isinstance(value, str):\n"
+        "        headers['Last-Modified'] = value\n"
+        "    elif isinstance(value, datetime.date):\n"
+        "        # A plain date, with no time of day, means midnight UTC on that day.\n"
+        "        # It comes after the datetime check: a datetime is a date too.\n"
+        "        seconds = (value - datetime.date(1970, 1, 1)).days * 86400\n"
+        "        headers['Last-Modified'] = time.strftime(\n"
+        "            '%a, %d %b %Y %H:%M:%S GMT', time.gmtime(seconds)\n"
+        "        )\n"
+    )
+    changed = {"pkg/a.py": [4, 5, 6, 7, 8, 9, 10]}
+    gaps, grade = gaps_and_grade(changed, {"pkg/a.py": {4: {"t1"}}}, [], [], {"pkg/a.py": source})
+    assert [g["line"] for g in gaps] == [
+        7,
+        8,
+    ]  # the two statements no test ran; not the comments, not the bracket
+    assert grade.endswith("2 changed line(s) are run by no test")
+    # A "def" line that ran while the file was loaded is not a line "no test runs" either.
+    gaps, _ = gaps_and_grade({"pkg/a.py": [1, 7]}, {"pkg/a.py": {}}, [], [], {"pkg/a.py": source},
+                             at_load={"pkg/a.py": {1}})  # fmt: skip
+    assert [g["line"] for g in gaps] == [7]
+
+
 def test_a_failed_box_is_never_counted_as_caught(tmp_path):
     """If the box gives no report, no planted bug is "caught", and nothing counts as a test's failure."""
     from receipts.measure import BOX_ERROR

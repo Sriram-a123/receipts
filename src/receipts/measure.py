@@ -423,19 +423,51 @@ def run_planted_bugs(
 # ---------------------------------------------------------------- 6.4 and 6.5 the gaps and the grade
 
 
+def lines_that_can_run(source: str) -> set[int] | None:
+    """The lines a run can ever report: the first line of each statement, a docstring left out. None: not Python.
+
+    A comment, a blank line, a closing bracket or the later lines of a statement that spans several lines hold
+    nothing that runs by itself, so "no test runs this line" says nothing about them.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                docstrings.add(first.lineno)
+    return {node.lineno for node in ast.walk(tree) if isinstance(node, ast.stmt)} - docstrings
+
+
 def gaps_and_grade(
     changed_lines: dict[str, list[int]],
     lines_to_tests: dict[str, dict[int, set[str]]],
     planted: list[dict[str, Any]],
     own: list[dict[str, str]],
     sources: dict[str, str],
+    at_load: dict[str, set[int]] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """The two kinds of gap of step 6, and the one-sentence grade."""
+    """The two kinds of gap of step 6, and the one-sentence grade.
+
+    A changed line is a gap of the first kind only when it can run at all (lines_that_can_run) and did not already
+    run while its file was loaded (`at_load`: a "def" line, a decorator). 30 Nov 2026: two comment lines and a
+    closing bracket were listed as lines "no test runs", and stayed listed under the tests written for the change.
+    """
     gaps: list[dict[str, Any]] = []
     for path, lines in sorted(changed_lines.items()):
         text = sources.get(path, "").splitlines()
+        can_run = lines_that_can_run(sources.get(path, ""))
+        loaded = (at_load or {}).get(path, set())
         for line in sorted(lines):
-            if not lines_to_tests.get(path, {}).get(line) and line <= len(text) and text[line - 1].strip():
+            runs = line <= len(text) and bool(text[line - 1].strip()) and (can_run is None or line in can_run)
+            if runs and line not in loaded and not lines_to_tests.get(path, {}).get(line):
                 gaps.append({"kind": "no test runs this line", "path": path, "line": line,
                              "code": text[line - 1].strip()[:200]})  # fmt: skip
     # A planted bug on a line no test runs is not caught either: step 7 may write a test that catches it.

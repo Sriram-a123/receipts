@@ -869,7 +869,7 @@ def _measure(args: argparse.Namespace) -> int:
     planted = run_planted_bugs(bugs, workdir, lines, run_new, durations=durations, at_load=runs.at_load,
                                tests_of_file=runs.by_file, already_failing=failing)  # fmt: skip
     sampled = sampled or any(p["outcome"] == NOT_RUN_LIMIT for p in planted)
-    gaps, grade = gaps_and_grade(changed_lines, lines, planted, own, sources)
+    gaps, grade = gaps_and_grade(changed_lines, lines, planted, own, sources, at_load=runs.at_load)
     result = {
         "own_tests": own,
         "planted": planted,
