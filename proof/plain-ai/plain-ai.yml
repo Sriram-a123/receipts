@@ -87,6 +87,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plain-ai-${{ inputs.pull }}
+          # The scan's mark (.secret-scan-passed) is a hidden file, and the upload leaves hidden files out unless told
+          # to keep them: without this, every folder arrived unmarked and plain_ai.py collect refused it (30 Nov 2026).
+          include-hidden-files: true
           path: |
             ${{ runner.temp }}/after
             ${{ runner.temp }}/claude-result.json
