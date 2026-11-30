@@ -22,8 +22,12 @@ WHY it exists
     edit, and step 5.4's explanation must name a line inside it.
 
 WHY this particular way
-    - Edits are found with Python's own difflib on whole lines, so an edit is
-      exactly what a reviewer sees as one changed block.
+    - Edits are found as git finds them, on whole lines (`git diff`, with git's
+      default way of lining up the two files), so an edit and its line numbers
+      are exactly what a reviewer sees as one changed block on the pull
+      request's page. Python's difflib can place an added block one line
+      higher: on 30 Nov 2026 the comment named lines 268-273 of an addition
+      that the pull request's page shows at 269-274. Without git, difflib.
     - The commit is found by halving, not by trying each commit in turn: a pull
       request of 30 commits then costs 5 runs, not up to 29, which leaves the
       24-run limit to the edits. A commit whose code cannot be loaded stops the
@@ -42,8 +46,14 @@ EXAMPLE
 from __future__ import annotations
 
 import difflib
+import functools
+import os
+import re
+import subprocess
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 MAX_RUNS = 24  # page 02, 5.3
@@ -65,12 +75,62 @@ class RunLimit(Exception):
     """More runs were needed than allowed."""
 
 
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+
+
+def _git_hunks(old: str, new: str) -> list[tuple[int, int, int, int]] | None:
+    """git's hunks between two texts, as (old start, old count, new start, new count); None when git cannot say."""
+    with tempfile.TemporaryDirectory() as folder:
+        a, b = Path(folder, "a"), Path(folder, "b")
+        a.write_text(old, encoding="utf-8", newline="")
+        b.write_text(new, encoding="utf-8", newline="")
+        # The user's own git settings are left out, so the result is git's default on every computer.
+        env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        try:
+            done = subprocess.run(["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "--unified=0",
+                                   "--diff-algorithm=myers", "--indent-heuristic", "a", "b"],
+                                  cwd=folder, capture_output=True, text=True, errors="replace", env=env,
+                                  check=False, timeout=60)  # fmt: skip
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    if done.returncode not in (0, 1):
+        return None
+    hunks = [(int(a), int(b or 1), int(c), int(d or 1)) for a, b, c, d in _HUNK.findall(done.stdout)]
+    if not hunks and old != new:  # for example a file git takes for binary
+        return None
+    return hunks
+
+
+@functools.lru_cache(maxsize=64)
+def _opcodes(old: str, new: str) -> tuple[tuple[str, int, int, int, int], ...]:
+    """The blocks of the change, as difflib's (tag, i1, i2, j1, j2), lined up as git lines them up."""
+    old_lines, new_lines = old.splitlines(keepends=True), new.splitlines(keepends=True)
+    hunks = _git_hunks(old, new)
+    ops: list[tuple[str, int, int, int, int]] = []
+    i = j = 0
+    for a, b, c, d in hunks or []:
+        i1 = a - 1 if b else a  # a pure addition comes after old line a
+        j1 = c - 1 if d else c  # a pure removal comes after new line c
+        if i1 - i != j1 - j or i1 < i:  # git counted lines differently (for example a lone carriage return)
+            hunks = None
+            break
+        if i1 > i:
+            ops.append(("equal", i, i1, j, j1))
+        ops.append(("replace" if b and d else "delete" if b else "insert", i1, i1 + b, j1, j1 + d))
+        i, j = i1 + b, j1 + d
+    if hunks is None or len(old_lines) - i != len(new_lines) - j:
+        matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+        return tuple(matcher.get_opcodes())
+    if i < len(old_lines) or j < len(new_lines):
+        ops.append(("equal", i, len(old_lines), j, len(new_lines)))
+    return tuple(ops)
+
+
 def edits_between(path: str, old: str, new: str) -> list[Edit]:
     old_lines, new_lines = old.splitlines(keepends=True), new.splitlines(keepends=True)
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
     return [
         Edit(path, i1 + 1, i2, j1 + 1, j2, "".join(old_lines[i1:i2]), "".join(new_lines[j1:j2]))
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+        for tag, i1, i2, j1, j2 in _opcodes(old, new)
         if tag != "equal"
     ]
 
@@ -78,9 +138,8 @@ def edits_between(path: str, old: str, new: str) -> list[Edit]:
 def with_edits(old: str, new: str, chosen: set[tuple[int, int]]) -> str:
     """The file with only the edits whose (old_start, new_start) is in `chosen` made."""
     old_lines, new_lines = old.splitlines(keepends=True), new.splitlines(keepends=True)
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
     out: list[str] = []
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in _opcodes(old, new):
         if tag == "equal" or (i1 + 1, j1 + 1) not in chosen:
             out.extend(old_lines[i1:i2])
         else:

@@ -260,3 +260,30 @@ def test_a_box_run_that_prints_bytes_that_are_not_text_never_stops_a_step(tmp_pa
     passed, text = box_runner(box, tmp_path, tmp_path)("tests/test_a.py::test_x")
     assert passed is False and "not text" in text
     assert box_tests_runner(box, tmp_path, tmp_path)(["tests/test_a.py::test_x"], 60)["failed"] == []
+
+
+def test_an_added_block_is_numbered_as_git_and_the_pull_requests_page_number_it(monkeypatch):
+    # REAL: the demo copy's pull request (30 Nov 2026) adds a branch for a plain date to aiohttp's last_modified
+    # setter, right after a line that is only ")". difflib put the added block one line higher, starting at that
+    # ")"; git, and so the pull request's page, starts it at the new "elif". The comment named lines 268-273 of
+    # what the page shows at 269-274. (Fixtures: the whole file before and after; the misplacing needs all of it.)
+    from receipts import exact_edit
+
+    here = Path(__file__).parent / "fixtures" / "added_block_last_modified"
+    old = (here / "old.txt").read_text()
+    new = (here / "new.txt").read_text()
+    exact_edit._opcodes.cache_clear()
+    edits = exact_edit.edits_between("aiohttp/web_response.py", old, new)
+    assert len(edits) == 1
+    first = new.splitlines().index("        elif isinstance(value, datetime.date):") + 1
+    assert edits[0].after.startswith("        elif isinstance(value, datetime.date):")
+    assert (first, edits[0].new_start, edits[0].new_end) == (269, 269, 274)
+    assert exact_edit.with_edits(old, new, {(edits[0].old_start, edits[0].new_start)}) == new
+    assert exact_edit.with_edits(old, new, set()) == old
+    # Without git, difflib lines them up: one line higher, the fault of 30 Nov; the edit still applies whole.
+    exact_edit._opcodes.cache_clear()
+    monkeypatch.setattr(exact_edit, "_git_hunks", lambda *_: None)
+    fallback = exact_edit.edits_between("aiohttp/web_response.py", old, new)
+    assert len(fallback) == 1 and fallback[0].new_start == first - 1
+    assert exact_edit.with_edits(old, new, {(fallback[0].old_start, fallback[0].new_start)}) == new
+    exact_edit._opcodes.cache_clear()
