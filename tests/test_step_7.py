@@ -3,7 +3,9 @@
 WHAT is tested, and WHY
     - The five tools: reading stays inside the project; a test can only be added
       to a COPY of an existing test file, must be one test function, and cannot
-      replace an existing test; check() reports results and closes gaps.
+      replace an existing test; check() reports results and closes gaps; a
+      rewritten test is tried again against the planted bug it caught, and every
+      test that catches a planted bug gets it as its own receipt.
     - The MCP wrapping: exactly the five tools are handed to the model, and a
       refused action comes back to the model as an error result, not a crash.
     - The agent refuses to run while real calls are switched off.
@@ -104,6 +106,37 @@ def test_check_reports_results_and_closes_the_gap(tmp_path):
     report = ws.check()
     assert "test_parse_none: on the new code it passes; on the old code it passes; closes g1" in report
     assert ws.list_gaps() == "every gap is closed"
+
+
+def test_a_rewritten_test_is_tried_again_against_the_planted_bug_it_caught(tmp_path):
+    # REAL case, the demo copy's pull request 4 (30 Nov 2026): test_last_modified_date caught a planted bug in round 1,
+    # was rewritten under the same name in round 2, and the check skipped that bug as already closed. The kept test was
+    # left with no catch, and the comment said "0 of 2 caught with these tests". The same steps, stand-in box runs.
+    ws = Workspace(root=_project(tmp_path), gaps=numbered_gaps(GAPS, []),
+                   runner=_runner({"test_parse_none": (None, None)}, catches={"test_parse_none"}))  # fmt: skip
+    ws.add_test("tests/test_core.py", NONE_TEST, "It pins down None.", "g1")
+    ws.check()
+    assert ws.results["test_parse_none"]["caught"] == ["g1"]
+    rewritten = "def test_parse_none():\n    assert parse(None) == ''\n    assert parse('') == ''\n"
+    ws.add_test("tests/test_core.py", rewritten, "It pins down None.", "g1")
+    assert ws.list_gaps() != "every gap is closed"  # the rewrite opens its gaps again until it is checked
+    ws.check()
+    assert ws.results["test_parse_none"]["caught"] == ["g1"]
+
+
+def test_every_test_that_catches_a_planted_bug_gets_it_as_its_own_receipt(tmp_path):
+    gaps = GAPS + [
+        {"kind": "no test runs this line", "path": "pkg/core.py", "line": 4, "code": "return text.strip()"}
+    ]
+    second = "def test_parse_none_again():\n    assert parse(None) == ''\n"
+    outcomes = {"test_parse_none": (None, None), "test_parse_none_again": (None, None)}
+    ws = Workspace(root=_project(tmp_path), gaps=numbered_gaps(gaps, []),
+                   runner=_runner(outcomes, catches=set(outcomes)))  # fmt: skip
+    ws.add_test("tests/test_core.py", NONE_TEST, "It pins down None.", "g1")
+    ws.check()
+    ws.add_test("tests/test_core.py", second, "It pins down None.", "g1")
+    ws.check()
+    assert ws.results["test_parse_none_again"]["caught"] == ["g1"]  # tried although g1 was already closed
 
 
 def test_the_five_mcp_tools_and_refusals_as_error_results(tmp_path):

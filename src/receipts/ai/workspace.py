@@ -179,6 +179,8 @@ class Workspace:
             pins_down=pins_down.strip(), target=target, round=self.round,
         )  # fmt: skip
         self.results.pop(function.name, None)  # a replaced test is checked again
+        # ...and the gaps its earlier version closed open again, until a check says what the new version closes.
+        self.closed = {gap: test for gap, test in self.closed.items() if test != function.name}
         self._write_copies()
         return f"added {function.name} to the copy of {relative}; run check to see how it does"
 
@@ -215,14 +217,10 @@ class Workspace:
                 }
             passing = [c for c in pending if self.results[c.name]["new"] is None]
             for gap in self.gaps:
-                if gap["id"] in self.closed:
-                    continue
-                if gap["kind"] == "no test runs this line":
-                    for c in passing:
-                        if (gap["path"], gap["line"]) in {tuple(x) for x in self.results[c.name]["lines"]}:
-                            self.closed[gap["id"]] = c.name
-                            break
-                elif gap["kind"] == "planted bug not caught":
+                if gap["kind"] == "planted bug not caught":
+                    # Tried with every new passing test that runs its line, even when another test caught it already:
+                    # the planted bugs a test catches are its own guard receipt (receipts.gates.decide). 30 Nov 2026:
+                    # skipping a "closed" bug left a rewritten test, which caught it, with no catch at all.
                     runners = [
                         c for c in passing
                         if (gap["path"], gap["line"]) in {tuple(x) for x in self.results[c.name]["lines"]}
@@ -231,6 +229,13 @@ class Workspace:
                         for name in sorted(self.runner.catches(runners, gap)):
                             self.results[name]["caught"].append(gap["id"])
                             self.closed.setdefault(gap["id"], name)
+                elif gap["id"] in self.closed:
+                    continue
+                elif gap["kind"] == "no test runs this line":
+                    for c in passing:
+                        if (gap["path"], gap["line"]) in {tuple(x) for x in self.results[c.name]["lines"]}:
+                            self.closed[gap["id"]] = c.name
+                            break
                 elif gap["kind"] == "claim":
                     for c in passing:
                         result = self.results[c.name]
