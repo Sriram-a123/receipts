@@ -118,6 +118,22 @@ def test_the_main_code_is_reused_only_when_it_is_exactly_the_pull_requests_base(
     assert replay.reusable_main(copy, tree) is None
 
 
+def test_a_patch_named_from_where_the_replay_started_is_applied_in_the_copy(tmp_path, monkeypatch):
+    # 30 Nov 2026: the plain-ai replay of 13509 was given proof/results/plain-ai/13509/tests.patch, relative to
+    # Receipts' folder; git ran inside the copy and found no such file. Real git repositories and a real patch.
+    copy = tmp_path / "copy"
+    _repo(copy, {"tests/test_a.py": "def test_a():\n    assert True\n"})
+    tree = _git(copy, "rev-parse", "HEAD^{tree}")
+    (copy / "tests/test_a.py").write_text("def test_a():\n    assert True\n\n\ndef test_b():\n    assert 1\n")
+    patch = tmp_path / "work" / "tests.patch"
+    patch.parent.mkdir()
+    patch.write_text(_git(copy, "diff") + "\n")
+    _git(copy, "checkout", "--", ".")
+    monkeypatch.chdir(tmp_path / "work")
+    patched = replay._with_patch(copy, tree, Path("tests.patch"))
+    assert "def test_b" in _git(copy, "show", f"{patched}:tests/test_a.py")
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True

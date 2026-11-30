@@ -391,11 +391,15 @@ def file_in_tree(copy: Path, tree: str, path: str) -> str:
 
 
 def _with_patch(copy: Path, tree: str, patch: Path) -> str:
-    """The tree with plain Claude's tests applied (a patch made by proof/plain_ai.py)."""
+    """The tree with plain Claude's tests applied (a patch made by proof/plain_ai.py).
+
+    git runs inside the copy, so the patch is named by its full path: a path relative to where the replay was
+    started was looked for inside the copy and never found (30 Nov 2026, the plain-ai replay of 13509).
+    """
     with tempfile.TemporaryDirectory() as folder:
         env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
         _git(copy, "read-tree", tree, env=env)
-        _git(copy, "apply", "--cached", str(patch), env=env)
+        _git(copy, "apply", "--cached", str(Path(patch).resolve()), env=env)
         return _git(copy, "write-tree", env=env)
 
 
