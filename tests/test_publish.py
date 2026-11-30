@@ -431,11 +431,10 @@ def test_the_counts_in_short_add_up_and_one_more_bug_is_one_bug():
     def run(passed, failed, skipped, not_caught=0):
         chosen = TestCounts(total=passed + failed + skipped, passed=passed, failed=failed, skipped=skipped)
         failures = [{"verdict": "caused", "turns_mark_red": True}] * failed
-        planted = [{"path": "aiohttp/x.py", "line": 10 + n, "operator": "o", "occurrence": 0, "before": "a",
-                    "after": "b", "outcome": "not caught"} for n in range(not_caught)]  # fmt: skip
+        gaps = [{"kind": "planted bug not caught", "path": "aiohttp/x.py", "line": 10 + n, "operator": "o",
+                 "occurrence": 0, "before": "a", "after": "b", "outcome": "not caught"} for n in range(not_caught)]  # fmt: skip
         return RunResults(choice={"everything": True, "targets": {}}, chosen=chosen, full=None,
-                          investigation=failures, timings={},
-                          measure={"gaps": [], "planted": planted, "grade": "g"})  # fmt: skip
+                          investigation=failures, timings={}, measure={"gaps": gaps, "grade": "g"})  # fmt: skip
 
     body = render(run(4766, 2, 74), _context())
     assert "All 4,842 existing tests ran: 4,766 passed, 2 failed, 74 skipped" in body
