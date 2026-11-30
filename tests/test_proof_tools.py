@@ -8,7 +8,11 @@ WHAT is tested, and WHY
       in "hidden" mode the author's tests and notes are kept aside.
     - Replay waiting: a publish run is taken for a pull request only by the name
       the publisher gives it (the run it publishes and that run's commit); REAL
-      publish runs made before that name existed are never taken.
+      publish runs made before that name existed are never taken; the comment is
+      collected only when both publish runs have finished (REAL lists), or only
+      the checks' when the AI job was switched off.
+    - Side by side: a mode reuses the main code only when it is exactly the pull
+      request's base (real git repositories).
     - Scoring reads saved replays (REAL JUnit reports of aiohttp's tests) and
       counts safety, savings, planted bugs and notes; a pull request that was not
       replayed is reported, never dropped.
@@ -78,6 +82,40 @@ def test_publish_runs_without_that_name_are_never_taken_for_the_pull_requests():
     assert [r["displayTitle"] for r in runs] == ["receipts-publish", "receipts-publish"]
     assert all(r["status"] == "completed" for r in runs)
     assert replay.finished_publishing(runs, "8dc160cccbd5350e268b66f063ee10bcc6140e4a") is None
+
+
+def test_the_replay_collects_only_after_both_publish_runs_have_finished():
+    # REAL lists of the publish runs during the replay of aiohttp's pull request 13176 (30 Nov 2026), the first
+    # with the named runs: at 17:01 the checks' part was published and the AI job was still running; at 17:06
+    # both were published.
+    sha = "076ec16aca38f36ea61d5e1faf3e123eeb0ae7a0"
+    waiting = json.loads((FIXTURES / "publish_runs" / "while_ai_publish_unfinished.json").read_text())
+    assert replay.finished_publishing(waiting, sha) is None
+    done = json.loads((FIXTURES / "publish_runs" / "both_published.json").read_text())
+    found = replay.finished_publishing(done, sha)
+    assert found is not None
+    assert [r["displayTitle"] for r in found] == [replay.publish_title(w, sha) for w in replay.PUBLISHED_RUNS]
+    # Another commit's publish runs are never taken for this one.
+    assert replay.finished_publishing(done, "8dc160cccbd5350e268b66f063ee10bcc6140e4a") is None
+    # With the AI job switched off (its run ended "skipped") there is nothing more to publish after the checks.
+    only_checks = replay.finished_publishing(waiting, sha, ai_skipped=True)
+    assert only_checks is not None
+    assert [r["displayTitle"] for r in only_checks] == [replay.publish_title("receipts-pr", sha)]
+
+
+def test_the_main_code_is_reused_only_when_it_is_exactly_the_pull_requests_base(tmp_path):
+    # Modes of one pull request run side by side: the second reuses the main code the first pushed, but only
+    # when it is the very same tree; any other main code would compare the pull request with the wrong code.
+    copy = tmp_path / "copy"
+    first = _repo(copy, {"pkg/a.py": "A = 1\n"})
+    _git(copy, "update-ref", "refs/remotes/origin/main", first)
+    tree = _git(copy, "rev-parse", f"{first}^{{tree}}")
+    assert replay.reusable_main(copy, tree) == first
+    (copy / "pkg/a.py").write_text("A = 2\n")
+    _git(copy, "commit", "-q", "-am", "another pull request's base")
+    other = _git(copy, "rev-parse", "HEAD")
+    _git(copy, "update-ref", "refs/remotes/origin/main", other)
+    assert replay.reusable_main(copy, tree) is None
 
 
 def _git(repo: Path, *args: str) -> str:

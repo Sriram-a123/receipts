@@ -54,12 +54,17 @@ WHY this particular way
       gives it: the run it publishes and that run's commit (30 Nov 2026: the
       first replay waited for a publish run on the pull request's own commit,
       which never exists).
+    - The modes of ONE pull request can run side by side on the copy: they need
+      the same main code, so the first one pushes it and the others reuse it
+      (--on-current-main), which is checked tree for tree. Two different pull
+      requests never run at once: each needs its own main code.
 
 EXAMPLE
     uv run python proof/replay.py --pull 13001 --mode hidden \\
         --upstream ~/code/receipts-data/aiohttp-upstream --copy ~/code/aiohttp-receipts-demo \\
         --repo Sriram-a123/aiohttp-receipts-demo            # prints the plan
     ... --go                                                # does it
+    ... --mode merged --go --on-current-main                # the same pull request's main code, reused
 """
 
 from __future__ import annotations
@@ -175,14 +180,15 @@ def publish_title(workflow: str, sha: str) -> str:
     return f"receipts-publish for {workflow} at {sha}"
 
 
-def finished_publishing(runs: list[dict], sha: str) -> list[dict] | None:
+def finished_publishing(runs: list[dict], sha: str, *, ai_skipped: bool = False) -> list[dict] | None:
     """The finished publish runs for the commit's checks and AI job, or None while either is missing or running.
 
     Each publish run reads the newest finished run of both, and they run one at a time per commit, so the
-    last one to run posts everything there is: once both have finished, the comment is complete.
+    last one to run posts everything there is: once both have finished, the comment is complete. An AI job
+    that was switched off (its run ended "skipped") has nothing to post, so then the checks' publish is enough.
     """
     found: list[dict] = []
-    for workflow in PUBLISHED_RUNS:
+    for workflow in PUBLISHED_RUNS[:1] if ai_skipped else PUBLISHED_RUNS:
         mine = [r for r in runs if r.get("displayTitle") == publish_title(workflow, sha)]
         if not mine or any(r.get("status") != "completed" for r in mine):
             return None
@@ -190,17 +196,28 @@ def finished_publishing(runs: list[dict], sha: str) -> list[dict] | None:
     return found
 
 
-def _wait_for_publishing(repo: str, sha: str, *, minutes: int = 30) -> list[dict]:
+def _wait_for_publishing(repo: str, sha: str, *, ai_skipped: bool, minutes: int = 30) -> list[dict]:
     """Wait until the publisher has finished for both of the commit's runs; return those publish runs."""
     deadline = time.monotonic() + minutes * 60
     while time.monotonic() < deadline:
         runs = json.loads(_gh("run", "list", "--repo", repo, "--workflow", "receipts-publish.yml", "--json",
-                              "databaseId,status,conclusion,displayTitle,createdAt,updatedAt", "--limit", "20"))  # fmt: skip
-        done = finished_publishing(runs, sha)
+                              "databaseId,status,conclusion,displayTitle,createdAt,updatedAt", "--limit", "40"))  # fmt: skip
+        done = finished_publishing(runs, sha, ai_skipped=ai_skipped)
         if done:
             return done
         time.sleep(30)
     raise RuntimeError(f"receipts-publish did not finish for both runs of {sha} within {minutes} minutes")
+
+
+def reusable_main(copy: Path, base_tree: str) -> str | None:
+    """The copy's main commit (origin/main, as last fetched) when its tree is exactly `base_tree`, else None.
+
+    Another replay of the SAME pull request (another mode) pushed it and the recorder recorded it, so this
+    replay can open its pull request on it, side by side with the other, instead of pushing the same code
+    again. Any other main code is never reused: the pull request would be compared with the wrong code.
+    """
+    main = _git(copy, "rev-parse", "origin/main")
+    return main if _git(copy, "rev-parse", f"{main}^{{tree}}") == base_tree else None
 
 
 def plan(entry: dict, mode: str, copy: Path, upstream: Path) -> dict:
@@ -224,21 +241,32 @@ def run_on_copy(
     out: Path,
     branch: str,
     base_files: dict[str, str] | None = None,
+    on_current_main: bool = False,
 ) -> dict[str, Any]:
     """Push the main code as of upstream `base`, open a pull request with tree `head_tree()`, and collect.
 
     The run's files, the AI job's files and the comment are saved in `out`; the
-    replayed pull request is closed afterwards, without merging.
+    replayed pull request is closed afterwards, without merging. With
+    `on_current_main`, the main code must already be exactly that code (pushed by
+    another mode's replay of the same pull request): it is reused, never pushed.
     """
     out.mkdir(parents=True, exist_ok=True)
     _git(copy, "fetch", "--quiet", "origin", "main")
     base_tree = overlay_tree(copy, base, None, None)
     if base_files:  # a made case can change the main code itself (proof/verdict_cases.py)
         base_tree = with_files(copy, base_tree, base_files)
-    main = _git(copy, "rev-parse", "origin/main")
-    base_commit = _git(copy, "commit-tree", base_tree, "-p", main, "-m",
-                       f"Replay: aiohttp's main code as of {base[:10]}")  # fmt: skip
-    _git(copy, "push", "--quiet", "origin", f"{base_commit}:refs/heads/main")
+    if on_current_main:
+        reused = reusable_main(copy, base_tree)
+        if reused is None:
+            raise SystemExit(
+                "the copy's main code is not this pull request's base: run without --on-current-main"
+            )
+        base_commit = reused
+    else:
+        main = _git(copy, "rev-parse", "origin/main")
+        base_commit = _git(copy, "commit-tree", base_tree, "-p", main, "-m",
+                           f"Replay: aiohttp's main code as of {base[:10]}")  # fmt: skip
+        _git(copy, "push", "--quiet", "origin", f"{base_commit}:refs/heads/main")
     _wait_for(repo, "receipts-record.yml", base_commit)
     head_commit = _git(copy, "commit-tree", head_tree(), "-p", base_commit, "-m", title)
     _git(copy, "push", "--quiet", "--force", "origin", f"{head_commit}:refs/heads/{branch}")
@@ -252,7 +280,7 @@ def run_on_copy(
     for artifact, source in (("receipts-run", run), ("receipts-think", ai)):
         subprocess.run(["gh", "run", "download", str(source["databaseId"]), "--repo", repo, "-n", artifact, "-D",
                         str(out / artifact)], check=False, capture_output=True)  # fmt: skip
-    published = _wait_for_publishing(repo, head_commit)  # started by the two runs
+    published = _wait_for_publishing(repo, head_commit, ai_skipped=ai.get("conclusion") == "skipped")
     comments = json.loads(_gh("api", f"repos/{repo}/issues/{copy_number}/comments"))
     mine = [c["body"] for c in comments if "<!-- receipts:comment -->" in c.get("body", "")]
     (out / "comment.md").write_text(mine[-1] if mine else "")
@@ -266,7 +294,7 @@ def run_on_copy(
 
 
 def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, extra_tests: Path | None,
-           go: bool) -> int:  # fmt: skip
+           go: bool, on_current_main: bool = False) -> int:  # fmt: skip
     number = entry["number"]
     # The pull request's base, as merged: the first parent of its merge commit (the main code it landed on).
     entry["base_sha_for_replay"] = _git(upstream, "rev-parse", f"{entry['merge_commit_sha']}^1")
@@ -305,7 +333,7 @@ def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, ext
     text = f"{body}\n\n---\nReplayed from aiohttp's merged pull request {number} ({mode} mode), for Receipts' proof."
     done = run_on_copy(copy=copy, repo=repo, base=steps["base"], head_tree=head_tree,
                        title=title or f"Pull request {number}", text=text, out=out,
-                       branch=f"replay-{number}-{mode}")  # fmt: skip
+                       branch=f"replay-{number}-{mode}", on_current_main=on_current_main)  # fmt: skip
     key = out / "answer-key"
     key.mkdir(exist_ok=True)
     for status, path in steps["kept_aside"]:
@@ -383,13 +411,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--go", action="store_true", help="really push, open and close; without it, plan only"
     )
+    parser.add_argument("--on-current-main", action="store_true",
+                        help="the copy's main code is already this pull request's base (pushed by another mode's "
+                             "replay of it): reuse it, so the modes run side by side")  # fmt: skip
     args = parser.parse_args(argv)
     pool = {p["number"]: p for p in json.loads((DATA / "pr-pool.json").read_text())["pull_requests"]}
     if args.pull not in pool:
         print(f"pull request {args.pull} is not in the proof's pool")
         return 1
     return replay(pool[args.pull], args.mode, copy=args.copy, upstream=args.upstream, repo=args.repo,
-                  extra_tests=args.extra_tests, go=args.go)  # fmt: skip
+                  extra_tests=args.extra_tests, go=args.go, on_current_main=args.on_current_main)  # fmt: skip
 
 
 if __name__ == "__main__":
