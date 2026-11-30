@@ -62,7 +62,8 @@ def comparison_table(comparison: dict | None) -> str:
         " tests catches it, or the existing tests already do."
     )
     parts = ["### Five pull requests, three sets of tests", "", what, "", compare.markdown(rows), "",
-             compare.details_markdown(rows), "", "Worked out from the saved replays by `proof/compare.py`."]  # fmt: skip
+             compare.details_markdown(rows), "", *([compare.why_no_tests(rows), ""] if compare.why_no_tests(rows) else []),
+             "Worked out from the saved replays by `proof/compare.py`."]  # fmt: skip
     return "\n".join(parts)
 
 

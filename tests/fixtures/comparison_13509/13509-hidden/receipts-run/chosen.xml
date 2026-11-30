@@ -1,0 +1,15 @@
+<testsuites name="pytest tests"><testsuite name="aiohttp_test_suite" errors="0" failures="4" skipped="11" tests="2331" time="503.313" timestamp="2026-11-30T13:41:12.804107+00:00" hostname="redacted"><testcase classname="tests.test_benchmarks_client" name="test_get_request_with_251308_compressed_chunked_payload[isal.isal_zlib]" file="tests/test_benchmarks_client.py" line="325" time="0.252" /><testcase classname="tests.test_benchmarks_client" name="test_get_request_with_251308_compressed_chunked_payload[zlib]" file="tests/test_benchmarks_client.py" line="325" time="0.249" /><testcase classname="tests.test_multipart.TestPartReader" name="test_decode_iter_with_content_transfer_encoding_base64" file="tests/test_multipart.py" line="430" time="0.004"><failure message="binascii.Error: Incorrect padding">self = &lt;test_multipart.TestPartReader object at 0x7f8b6986d040&gt;
+
+    async def test_decode_iter_with_content_transfer_encoding_base64(self) -&gt; None:
+        h = HeadersDictProxy(CIMultiDict({CONTENT_T</failure></testcase><testcase classname="tests.test_multipart.TestPartReader" name="test_decode_with_content_transfer_encoding_base64" file="tests/test_multipart.py" line="420" time="0.004"><failure message="binascii.Error: Incorrect padding">self = &lt;test_multipart.TestPartReader object at 0x7f8b6986c7d0&gt;
+
+    async def test_decode_with_content_transfer_encoding_base64(self) -&gt; None:
+        h = HeadersDictProxy(CIMultiDict({CONTENT_TRANSF</failure></testcase><testcase classname="tests.test_worker" name="test__run_ok_parent_changed[AsyncioWorker]" file="tests/test_worker.py" line="229" time="120.019"><failure message="Failed: Timeout (&gt;120.0s) from pytest-timeout.">self = &lt;Coroutine test__run_ok_parent_changed[AsyncioWorker]&gt;
+
+    def runtest(self) -&gt; None:
+        runner_fixture_id = f"_{self._loop_scope}_scoped_runner"
+        runner = self._request.getfixture</failure></testcase><testcase classname="tests.test_worker" name="test__run_ok_parent_changed[UvloopWorker]" file="tests/test_worker.py" line="229" time="120.021"><failure message="Failed: Timeout (&gt;120.0s) from pytest-timeout.">self = &lt;Coroutine test__run_ok_parent_changed[UvloopWorker]&gt;
+
+    def runtest(self) -&gt; None:
+        runner_fixture_id = f"_{self._loop_scope}_scoped_runner"
+        runner = self._request.getfixturev</failure></testcase></testsuite></testsuites>

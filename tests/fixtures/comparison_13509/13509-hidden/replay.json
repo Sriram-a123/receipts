@@ -5,5 +5,19 @@
   "checks_ended": "2026-11-30T13:59:36Z",
   "ai_ended": "2026-11-30T14:00:24Z",
   "comment_ended": "2026-11-30T14:01:01Z"
- }
+ },
+ "kept_aside": [
+  [
+   "A",
+   "CHANGES/13509.bugfix.rst"
+  ],
+  [
+   "A",
+   "tests/test_benchmarks_multipart.py"
+  ],
+  [
+   "M",
+   "tests/test_multipart.py"
+  ]
+ ]
 }

@@ -39,7 +39,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from score import RESULTS, SPLIT, _json, choice_numbers, note_numbers, timing_and_reliability
+from score import RESULTS, SPLIT, _failed, _json, choice_numbers, note_numbers, timing_and_reliability
 
 COUNTED = ("caught", "not caught", "timed out", "no test runs this line")
 CAUGHT = ("caught", "timed out")
@@ -125,6 +125,11 @@ def _one(replays: Path, results: Path, number: int) -> dict[str, Any]:
                    "receipts_type": note.get("type"), "receipts_text": note.get("text")}  # fmt: skip
     row["cost_usd"] = {"receipts": think.get("cost_usd"),
                        "plain_claude": (plain_run or {}).get("total_cost_usd")}  # fmt: skip
+    # Failing tests in files the author's pull request also changed: those changes are held back with the answer
+    # key, so the old tests can fail on the change, and Receipts then reports the failure and writes no tests.
+    kept_aside = {path for _status, path in (_json(hidden / "replay.json", {}) or {}).get("kept_aside", [])}
+    failing_files = {test.split("::")[0] for test in _failed(hidden / "receipts-run" / "chosen.xml")}
+    row["failures_in_files_the_author_changed"] = sorted(failing_files & kept_aside)
     row["choice"] = choice_numbers(hidden / "receipts-run")
     row["timing"] = timing_and_reliability(hidden)
     row["status"] = "replayed"
@@ -161,6 +166,21 @@ def markdown(rows: list[dict[str, Any]]) -> str:
         lines.append(f"| {row['pull']} | {p['total']} | {p['existing']} of {p['total']} |"
                      f" {_cell(p['author'], p['total'])} | {receipts} | {plain} |")  # fmt: skip
     return "\n".join(lines)
+
+
+def why_no_tests(rows: list[dict[str, Any]]) -> str:
+    """One paragraph on the pull requests where Receipts wrote no tests because the change broke a held-back test."""
+    held = [r for r in rows if r["status"] == "replayed" and r["planted"]["receipts"]["written"] is None
+            and r.get("failures_in_files_the_author_changed")]  # fmt: skip
+    if not held:
+        return ""
+    named = "; ".join(f"{r['pull']} ({', '.join(r['failures_in_files_the_author_changed'])})" for r in held)
+    return (
+        f"Why Receipts wrote no tests on {' and '.join(str(r['pull']) for r in held)}: there the author's pull request"
+        f" also changed existing tests, in the same files as the tests that failed: {named}. Those changes are held"
+        " back with the author's other tests, so the old tests fail on the change. Receipts reported the failure"
+        " and, by its rule that a failure caused by the change comes first, wrote no tests."
+    )
 
 
 def _money(value: Any) -> str:

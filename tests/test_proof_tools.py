@@ -295,6 +295,7 @@ def test_readme_shows_the_side_by_side_before_the_whole_proof_has_run(tmp_path):
     assert "### Five pull requests, three sets of tests" in block
     assert "| 13509 | 16 | 14 of 16 | 15 of 16 (9 test(s)) |" in block
     assert "| 13509 | bugfix | drafted (bugfix) | $0.04 | $0.10 |" in block
+    assert "Why Receipts wrote no tests on 13509:" in block
     assert "No results yet" not in block and "has not been run yet" in block
     assert readme.read_text().count(results_table.START) == 1
 
@@ -462,6 +463,13 @@ def test_the_three_sets_of_tests_are_counted_on_the_same_planted_bugs():
     assert row["note"]["authors_files"] == ["13509.bugfix.rst"] and row["note"]["receipts_type"] == "bugfix"
     assert row["cost_usd"]["plain_claude"] == pytest.approx(0.0977, abs=0.0001)
     assert row["plain_claude_wrote_tests"] is True
+    # Two of its four failed tests are in a file the author's pull request also changed (held back with the answer
+    # key): that is why the change "broke" them, and why Receipts wrote no tests here.
+    assert row["failures_in_files_the_author_changed"] == ["tests/test_multipart.py"]
+    assert compare.why_no_tests([row]).startswith(
+        "Why Receipts wrote no tests on 13509: there the author's pull"
+    )
+    assert "13509 (tests/test_multipart.py)" in compare.why_no_tests([row])
     line = compare.markdown([row]).splitlines()[-1]
     assert line.startswith(
         "| 13509 | 16 | 14 of 16 | 15 of 16 (9 test(s)) | no tests: a test fails because of this change"
