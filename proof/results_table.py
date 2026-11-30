@@ -47,10 +47,39 @@ def table(scores: dict | None) -> str:
     return "\n".join(lines)
 
 
-def write(readme: Path = README, scores_file: Path = HERE / "results" / "scores.json") -> str:
+def comparison_table(comparison: dict | None) -> str:
+    """The side-by-side of proof/compare.py (the author's, Receipts' and plain Claude's tests), or "" before it ran."""
+    rows = (comparison or {}).get("rows", [])
+    if not any(row.get("status") == "replayed" for row in rows):
+        return ""
+    import compare
+
+    what = (
+        "Five merged aiohttp pull requests, drawn by a fixed seed before any run (`proof/data/split.json`), each"
+        " replayed three times on a copy of aiohttp: with the author's own tests, with Receipts writing the tests"
+        " (the author's tests and note held back), and with the tests plain Claude Code wrote for the same change."
+        " The planted bugs are the same in all three; a bug counts for a set of tests when one of that set's own"
+        " tests catches it, or the existing tests already do."
+    )
+    parts = ["### Five pull requests, three sets of tests", "", what, "", compare.markdown(rows), "",
+             compare.details_markdown(rows), "", "Worked out from the saved replays by `proof/compare.py`."]  # fmt: skip
+    return "\n".join(parts)
+
+
+def write(
+    readme: Path = README,
+    scores_file: Path = HERE / "results" / "scores.json",
+    comparison_file: Path = HERE / "results" / "comparison.json",
+) -> str:
     text = readme.read_text()
     scores = json.loads(scores_file.read_text()) if scores_file.exists() else None
-    block = f"{START}\n{table(scores)}\n{END}"
+    comparison = json.loads(comparison_file.read_text()) if comparison_file.exists() else None
+    side_by_side = comparison_table(comparison)
+    whole = table(scores)
+    if side_by_side and whole.startswith("No results yet."):
+        whole = ("The whole proof (the 99 pull requests of `proof/data/split.json`) has not been run yet; the"
+                 " groups were fixed before any run.")  # fmt: skip
+    block = f"{START}\n{side_by_side + chr(10) + chr(10) if side_by_side else ''}{whole}\n{END}"
     if START in text and END in text:
         text = text[: text.index(START)] + block + text[text.index(END) + len(END) :]
     else:

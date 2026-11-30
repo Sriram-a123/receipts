@@ -132,10 +132,40 @@ def markdown(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _money(value: Any) -> str:
+    return "-" if value is None else f"${float(value):.2f}"
+
+
+def details_markdown(rows: list[dict[str, Any]]) -> str:
+    """The other measures of the same pull requests: the note, the AI's cost, the tests chosen, the time."""
+    heading = (
+        "| Pull request | The author's note | Receipts' note | AI cost: Receipts | AI cost: plain Claude |"
+        " Tests Receipts ran | Failures it missed | Minutes to its comment |"
+    )
+    lines = [heading, "|---|---|---|---|---|---|---|---|"]
+    for row in rows:
+        if row["status"] != "replayed":
+            continue
+        note, choice = row["note"], row["choice"]
+        authors = ", ".join(
+            sorted({name.split(".")[1] for name in note["authors_files"] if name.count(".") >= 2})
+        )
+        drafted = f"drafted ({note['receipts_type']})" if note["receipts_drafted"] else "none drafted"
+        ran = (f"{choice['tests_chosen']:,} of {choice['tests_total']:,}" if choice["tests_total"]
+               else "-")  # fmt: skip
+        minutes = row["timing"]["minutes_to_comment"]
+        lines.append(f"| {row['pull']} | {authors or 'none'} | {drafted} | {_money(row['cost_usd']['receipts'])} |"
+                     f" {_money(row['cost_usd']['plain_claude'])} | {ran} | {len(choice['misses'])} |"
+                     f" {'-' if minutes is None else round(minutes)} |")  # fmt: skip
+    return "\n".join(lines)
+
+
 def main() -> int:
     result = compare()
     (RESULTS / "comparison.json").write_text(json.dumps(result, indent=1) + "\n")
     print(markdown(result["rows"]))
+    print()
+    print(details_markdown(result["rows"]))
     return 0
 
 

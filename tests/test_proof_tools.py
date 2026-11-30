@@ -215,16 +215,30 @@ def test_scores_come_from_the_saved_replays(tmp_path):
 def test_readme_table_before_and_after_results(tmp_path):
     readme = tmp_path / "README.md"
     readme.write_text("# Receipts\n")
-    block = results_table.write(readme, tmp_path / "missing.json")
+    block = results_table.write(readme, tmp_path / "missing.json", tmp_path / "no-comparison.json")
     assert "No results yet" in block and readme.read_text().count(results_table.START) == 1
     scores = tmp_path / "scores.json"
     scores.write_text(json.dumps({"totals": {"replayed": 2, "failures_found_by_chosen": "5 of 5", "misses": [],
                                              "tests_saved_share": 0.95, "planted_gap_closed_median": 0.6,
                                              "note_agreement": "2 of 2", "not_replayed": []},
                                   "pass_marks": {"no miss": True}}))  # fmt: skip
-    block = results_table.write(readme, scores)
+    block = results_table.write(readme, scores, tmp_path / "no-comparison.json")
     assert "| Failures of the full run also found by the chosen tests | 5 of 5 |" in block
     assert "- no miss: passed" in block and readme.read_text().count(results_table.START) == 1
+
+
+def test_readme_shows_the_side_by_side_before_the_whole_proof_has_run(tmp_path):
+    # The comparison of REAL pull request 13509 (fixtures/comparison_13509), with no scores of the whole proof yet.
+    readme = tmp_path / "README.md"
+    readme.write_text("# Receipts\n")
+    comparison = tmp_path / "comparison.json"
+    comparison.write_text(json.dumps({"rows": [compare.one(FIXTURES / "comparison_13509", 13509)]}))
+    block = results_table.write(readme, tmp_path / "missing.json", comparison)
+    assert "### Five pull requests, three sets of tests" in block
+    assert "| 13509 | 16 | 14 of 16 | 15 of 16 (9 test(s)) |" in block
+    assert "| 13509 | bugfix | drafted (bugfix) | $0.04 | $0.10 |" in block
+    assert "No results yet" not in block and "has not been run yet" in block
+    assert readme.read_text().count(results_table.START) == 1
 
 
 def test_failed_tests_are_read_from_real_ci_log_lines():
