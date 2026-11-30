@@ -48,5 +48,6 @@ norecursedirs = [".*", "*.egg", "build", "dist", "venv", "fixtures"]
 line-length = 110
 target-version = "py311"
 # Recorded real data (for example aiohttp's own source file) must stay byte-for-byte as recorded:
-# reformatting it would shift its line numbers away from the recorded coverage data.
-extend-exclude = ["tests/fixtures"]
+# reformatting it would shift its line numbers away from the recorded coverage data. The proof's results are
+# the same kind of data: a replay saves the author's own files there as the answer key (aiohttp's test files).
+extend-exclude = ["tests/fixtures", "proof/results"]

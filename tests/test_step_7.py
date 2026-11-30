@@ -161,6 +161,26 @@ def test_the_four_gates():
     assert "checks nothing" in decided["test_e"]["dropped"]
 
 
+def test_a_test_never_run_five_times_is_dropped_for_its_real_reason_and_never_kept():
+    # REAL outcomes from the replay of aiohttp's pull request 13001 (30 Nov 2026): the agent's
+    # test_receipts_trivial_probe passed on the new code and on the old code and caught no planted bug, so it could
+    # have no receipt and step 7 never ran it 5 times alone; the comment then said "it passed only 0 runs out of
+    # 5", a flakiness that never happened. (Receipts keeps no dropped test's code: this stand-in has its outcomes.)
+    probe = _candidate(
+        "test_receipts_trivial_probe", "def test_receipts_trivial_probe():\n    assert parse('x')\n"
+    )
+    runs = {"test_receipts_trivial_probe": {"new": None, "old": None, "caught": []}}
+    decided = decide([probe], runs, changed_functions={"parse"}, new_functions=set())
+    assert decided["test_receipts_trivial_probe"]["dropped"] == (
+        "it has no receipt: it neither fails on the old code nor catches a new bug"
+    )
+    # A test that would have a receipt is still never kept without its 5 runs alone.
+    proven = _candidate("test_a", "def test_a():\n    assert parse(None) == ''\n")
+    runs = {"test_a": {"new": None, "old": own("AssertionError: assert None == ''"), "caught": []}}
+    decided = decide([proven], runs, changed_functions={"parse"}, new_functions=set())
+    assert not decided["test_a"]["kept"] and decided["test_a"]["dropped"] == "it was not run 5 times alone"
+
+
 def test_a_test_of_a_brand_new_function_needs_a_guard_receipt():
     new = _candidate("test_n", "def test_n():\n    assert parse_all([]) == []\n")
     runs = {"test_n": {"new": None, "old": own("AssertionError"), "stable": [True] * 5, "together": True}}

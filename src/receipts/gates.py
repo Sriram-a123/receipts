@@ -11,7 +11,10 @@ WHAT this file does
       place of the very function the change touched.
     - `decide(...)`: all four gates for every candidate, from the runs:
         Stable          loads, and passes 5 fresh runs out of 5 alone, and
-                        passes together with the chosen tests
+                        passes together with the chosen tests (these runs
+                        are made only for a test that could have a receipt;
+                        any other test is dropped for its own reason, and a
+                        test without them is never kept)
         Clean           as above
         Has a receipt   a change receipt (fails at its own check on the old
                         code, passes on the new) or a guard receipt (catches a
@@ -216,6 +219,10 @@ def decide(
     new: failure text on the new code (None = passed); old: on the old code;
     stable: list of 5 alone runs (True = passed); together: passed with the chosen tests;
     caught: ids of planted bugs (from step 6's uncaught ones) this test catches.
+
+    No `stable` means the 5 runs alone (and the run with the chosen tests) were not made: step 7 makes these
+    costly runs only for a test that could have a receipt. Such a test is then judged by the other gates, so
+    it is dropped for its real reason (usually "it has no receipt"), and it is never kept.
     """
     decisions: dict[str, dict[str, Any]] = {}
     kept_receipts: list[tuple[bool, frozenset[str]]] = []
@@ -224,16 +231,18 @@ def decide(
         new, old = outcome_of(run.get("new", NO_RESULT)), outcome_of(run.get("old", NO_RESULT))
         decision: dict[str, Any] = {"new": new, "old": old, "receipt": None, "kept": False}
         problems = clean_problems(candidate, changed_functions)
-        stable_runs = run.get("stable", [])
+        # None: not run 5 times. 30 Nov 2026: read as an empty list, a test that passed before and after the change
+        # (never run 5 times, as it can have no receipt) was reported as "it passed only 0 runs out of 5".
+        stable_runs = run.get("stable")
         if new == NO_RESULT:
             decision["dropped"] = "the box gave no result for it"
         elif new == CANNOT_LOAD:
             decision["dropped"] = "it did not load"
         elif new != PASSES:
             decision["dropped"] = "it fails on the new code"
-        elif len(stable_runs) < STABLE_RUNS or not all(stable_runs):
+        elif stable_runs is not None and (len(stable_runs) < STABLE_RUNS or not all(stable_runs)):
             decision["dropped"] = f"it passed only {sum(stable_runs)} runs out of {STABLE_RUNS}"
-        elif not run.get("together", False):
+        elif stable_runs is not None and not run.get("together", False):
             decision["dropped"] = "it fails when run together with the chosen tests"
         elif problems:
             decision["dropped"] = "; ".join(problems)
@@ -248,6 +257,10 @@ def decide(
                 decision["dropped"] = (
                     "it has no receipt: it neither fails on the old code nor catches a new bug"
                 )
+            elif (
+                stable_runs is None
+            ):  # a test is kept only after its 5 runs alone and its run with the others
+                decision["dropped"] = f"it was not run {STABLE_RUNS} times alone"
             elif (change, caught) in kept_receipts:
                 decision["dropped"] = "another kept test has the same receipts"
             else:
