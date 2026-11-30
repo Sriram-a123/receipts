@@ -757,8 +757,15 @@ def _short(run: Any, context: Context, head: str) -> str:
         release = "no note needed"
     elif run.think is None:
         release = "not checked (the AI steps did not run)"
+    elif note.get("status") in ("nothing supported", "refused"):
+        # The same words as the full form (_note_part); "nothing supported" alone is Receipts' own status word
+        # (live, 30 Nov 2026: "Release note: nothing supported.").
+        reason = note.get("reason") or "the facts did not support any drafted sentence"
+        release = f"no note suggested: {prose(reason, 200)}"
+    elif note.get("status") == "switched off":
+        release = "not written: switched off in the settings"
     else:
-        release = prose(note.get("reason") or note.get("status") or "not written", 200)
+        release = prose(note.get("reason") or "not written", 200)
     lines = [MARKER, f"### Receipts for the new code {head}: nothing needs your attention", "",
              f"- **Tests:** {tests}. No new tests proposed.",
              f"- **Existing tests:** {_link(existing, 'run', context.links)}.",

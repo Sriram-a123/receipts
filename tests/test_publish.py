@@ -375,3 +375,20 @@ def test_written_tests_none_is_followed_by_a_sentence(tmp_path):
     assert (
         "Written tests: none. Real model calls are switched off until the way to test them is agreed." in body
     )
+
+
+def test_four_line_form_says_why_no_note_is_suggested(tmp_path):
+    """The short form says what a note's outcome means, never Receipts' own status word.
+
+    Live on the demo copy (30 Nov 2026), with the AI on: "Release note: nothing supported." The long form already said
+    "No note suggested: the facts did not support any drafted sentence."
+    """
+    run_dir = _run_dir(tmp_path, PASSING, [], "chosen_seconds=41\n")
+    (run_dir / "measure.json").write_text(json.dumps({"grade": "all the tests together catch 1 of 1 planted bugs",
+                                                       "gaps": [], "planted": []}))  # fmt: skip
+    think = {"status": "ran", "real_calls": True, "cost_usd": 0.0071, "note": {"status": "nothing supported",
+                                                                               "type": "bugfix"}}  # fmt: skip
+    body = render(load_run(run_dir, _with_think(tmp_path, think)), _context())
+    assert "nothing needs your attention" in body
+    assert "- **Release note:** no note suggested: the facts did not support any drafted sentence." in body
+    assert "**Release note:** nothing supported." not in body
