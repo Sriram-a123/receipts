@@ -18,7 +18,9 @@ WHAT is tested, and WHY
 
 from __future__ import annotations
 
+import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -103,3 +105,25 @@ def test_money_set_aside_for_a_step_is_held_only_by_its_calls_and_costs_go_to_th
     assert (writer, first, second) == (1.0, 0.5, 0.5)  # the second explanation gets what is left of its share
     assert budget.by_step == {"write_tests": 0.7, "explain_failures": pytest.approx(0.3)}
     assert budget.left() == pytest.approx(1.0)  # 2.0 - 0.7 - 0.3: nothing held or set aside any more
+
+
+def _recorded_refusal():
+    """The SDK's own ResultError for a refused sign-in, rebuilt from a recorded real one (tests/fixtures)."""
+    sdk = pytest.importorskip("claude_agent_sdk")
+    recorded = json.loads((Path(__file__).parent / "fixtures" / "sdk_result_error_401.json").read_text())
+    return sdk.ResultError(recorded["message"], data=recorded["data"], exit_code=recorded["exit_code"])
+
+
+def test_a_call_claude_code_reports_as_failed_counts_what_it_reported(monkeypatch):
+    """A refused sign-in costs nothing, and Claude Code says so in the result the SDK's error carries.
+
+    Live (30 Nov 2026), a token that was not valid booked $0.50, all that the call held, for a call that cost nothing:
+    the reported cost was in the error, and was thrown away. A call that breaks with no result reported (the
+    network, a crash) still counts all it held, as the test above shows.
+    """
+    _stand_in_for_the_network(monkeypatch, error=_recorded_refusal())
+    budget = Budget(limit_usd=1.0)
+    model = ClaudeModel(model="claude-sonnet-5-5", max_budget_usd=0.5, allow_real_calls=True, budget=budget)
+    with pytest.raises(ModelError, match="401 OAuth access token is invalid"):
+        model.ask("x", {}, {"type": "object"})
+    assert budget.spent_usd == 0 and budget.held_usd == 0

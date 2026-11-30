@@ -21,6 +21,7 @@ WHAT is tested, and WHY
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -400,3 +401,24 @@ def test_on_the_old_code_the_written_tests_sit_in_the_old_version_of_their_file(
         and "def test_parse_none" in seen
     )
     assert not Path(copy).exists()  # removed afterwards
+
+
+def test_the_agent_counts_what_claude_code_reported_for_a_failed_session(tmp_path, monkeypatch):
+    """A writing session whose sign-in is refused costs nothing, and the step's budget says so.
+
+    The session holds all the step may spend; with the cost thrown away, the whole of it was booked. The SDK's error
+    carries the result Claude Code reported (a recorded real one here), with its real cost.
+    """
+    sdk = pytest.importorskip("claude_agent_sdk")
+    recorded = json.loads((Path(__file__).parent / "fixtures" / "sdk_result_error_401.json").read_text())
+
+    async def query(prompt, options):
+        raise sdk.ResultError(recorded["message"], data=recorded["data"], exit_code=recorded["exit_code"])
+        yield  # an async generator, as the SDK's own query is
+
+    monkeypatch.setattr(sdk, "query", query)
+    budget = Budget(limit_usd=2.0)
+    agent = ClaudeAgent(model="claude-opus-5-5", budget=budget, allow_real_calls=True)
+    with pytest.raises(ModelError, match="401 OAuth access token is invalid"):
+        agent.write("x", {}, Workspace(root=tmp_path, gaps=[], runner=_runner({})))
+    assert budget.spent_usd == 0 and budget.held_usd == 0

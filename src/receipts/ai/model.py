@@ -95,6 +95,22 @@ class StandInModel:
 STEP: ContextVar[str] = ContextVar("receipts_ai_step", default="")
 
 
+def reported_cost(error: BaseException) -> float | None:
+    """What Claude Code reported a failed run cost, or None when it reported no result.
+
+    The CLI ends a failed run with a result message (is_error true) that still carries the run's real total cost,
+    and the SDK raises ResultError holding that message's payload (`data`): a sign-in it refused costs nothing, and
+    says so (tests/fixtures/sdk_result_error_401.json, recorded). With no result reported (the network, a crash), the
+    cost is not known, and the budget counts all the call held. Thrown away, the reported cost was booked as all the
+    call held: $0.50 for one refused sign-in (live, 30 Nov 2026), and the whole step's budget for the agent.
+    """
+    data = getattr(error, "data", None)
+    cost = data.get("total_cost_usd") if isinstance(data, dict) else None
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
+        return None
+    return float(cost)
+
+
 @dataclass
 class Budget:
     """The money one pull request's AI work may spend, shared by every model and the agent, safe across threads."""
@@ -164,6 +180,7 @@ class ClaudeModel:
         try:
             cost, output = asyncio.run(self._ask(build_prompt(instructions, material), schema, held))
         except Exception as error:  # the SDK, its process or the network: the step records "not run"
+            cost = reported_cost(error)  # what Claude Code reported it cost, when it reported a result
             raise ModelError(f"the model call failed ({type(error).__name__}: {str(error)[:200]})") from error
         finally:
             if self.budget is not None:

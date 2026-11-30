@@ -34,7 +34,7 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from receipts.ai.model import Budget, ModelError, build_prompt
+from receipts.ai.model import Budget, ModelError, build_prompt, reported_cost
 from receipts.ai.workspace import Workspace
 
 SERVER = "receipts"
@@ -130,6 +130,8 @@ class ClaudeAgent:
         except ModelError:
             raise
         except Exception as error:  # the SDK, its process or the network: the step records "not run"
+            # What Claude Code reported the session cost, when it reported a result.
+            cost = reported_cost(error)
             raise ModelError(
                 f"the writing session failed ({type(error).__name__}: {str(error)[:200]})"
             ) from error
