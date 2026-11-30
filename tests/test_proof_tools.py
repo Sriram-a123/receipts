@@ -6,6 +6,9 @@ WHAT is tested, and WHY
     - Replay trees: built with git's plumbing in real (temporary) repositories:
       upstream's tree without its GitHub automation, plus the copy's own files;
       in "hidden" mode the author's tests and notes are kept aside.
+    - Replay waiting: a publish run is taken for a pull request only by the name
+      the publisher gives it (the run it publishes and that run's commit); REAL
+      publish runs made before that name existed are never taken.
     - Scoring reads saved replays (REAL JUnit reports of aiohttp's tests) and
       counts safety, savings, planted bugs and notes; a pull request that was not
       replayed is reported, never dropped.
@@ -51,6 +54,30 @@ def test_hidden_mode_keeps_the_answer_key_aside():
     assert applied == [("M", "aiohttp/web.py")]
     assert aside == [("A", "tests/test_web.py"), ("A", "CHANGES/1.bugfix.rst")]
     assert replay.split_changes(changed, "merged")[0] == changed[:3]
+
+
+def test_the_replay_looks_for_the_name_the_publisher_gives_its_runs():
+    # The run-name line of receipts-publish.yml, with GitHub's values put in, must be exactly the name the replay
+    # waits for; a change to either one alone would make every replay wait until it gives up.
+    workflow = (Path(__file__).parent.parent / ".github" / "workflows" / "receipts-publish.yml").read_text()
+    run_name = next(
+        line.split(":", 1)[1].strip() for line in workflow.splitlines() if line.startswith("run-name:")
+    )
+    sha = "8dc160cccbd5350e268b66f063ee10bcc6140e4a"
+    for name in replay.PUBLISHED_RUNS:
+        filled = run_name.replace("${{ github.event.workflow_run.name }}", name)
+        filled = filled.replace("${{ github.event.workflow_run.head_sha }}", sha)
+        assert filled == replay.publish_title(name, sha)
+
+
+def test_publish_runs_without_that_name_are_never_taken_for_the_pull_requests():
+    # REAL list of the first replay's two publish runs (30 Nov 2026), made before the publisher named its runs.
+    # GitHub recorded both on the main code's commit as plain "receipts-publish", so nothing in them names the
+    # pull request's commit: the replay keeps waiting instead of guessing which comment is finished.
+    runs = json.loads((FIXTURES / "publish_runs" / "before_run_names.json").read_text())
+    assert [r["displayTitle"] for r in runs] == ["receipts-publish", "receipts-publish"]
+    assert all(r["status"] == "completed" for r in runs)
+    assert replay.finished_publishing(runs, "8dc160cccbd5350e268b66f063ee10bcc6140e4a") is None
 
 
 def _git(repo: Path, *args: str) -> str:

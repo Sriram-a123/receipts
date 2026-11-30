@@ -30,6 +30,10 @@
 #     Receipts' own mark. Nothing else.
 
 name: receipts-publish
+# Each run is named after the run it publishes and that run's commit. GitHub records a run started by
+# "workflow_run" on the main code's newest commit, under the bare workflow name, so without this name the
+# Actions list cannot tell which pull request a publish run was for (and proof/replay.py could not find it).
+run-name: receipts-publish for ${{ github.event.workflow_run.name }} at ${{ github.event.workflow_run.head_sha }}
 
 on:
   workflow_run:

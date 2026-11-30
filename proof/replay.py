@@ -44,6 +44,16 @@ WHY this particular way
       replay only, and is reported, never swapped for another pull request.
     - Pull requests are replayed in the order they were merged, so the history
       the recorder keeps grows in the same order as it did for real.
+    - Each file is taken from the run that makes it: the checks' files
+      (receipts-run) from receipts-pr, the AI job's file (receipts-think) from
+      receipts-ai, which is a workflow of its own.
+    - The comment is collected once BOTH publish runs have finished (the
+      publisher starts once for each of the two runs). GitHub records a run
+      started by "workflow_run" on the main code's commit under the bare
+      workflow name, so a publish run is found by the name receipts-publish.yml
+      gives it: the run it publishes and that run's commit (30 Nov 2026: the
+      first replay waited for a publish run on the pull request's own commit,
+      which never exists).
 
 EXAMPLE
     uv run python proof/replay.py --pull 13001 --mode hidden \\
@@ -153,6 +163,46 @@ def _wait_for(repo: str, workflow: str, sha: str, *, minutes: int = 90) -> dict:
     raise RuntimeError(f"{workflow} did not finish for {sha} within {minutes} minutes")
 
 
+PUBLISHED_RUNS = ("receipts-pr", "receipts-ai")  # receipts-publish.yml starts once when each of these ends
+
+
+def publish_title(workflow: str, sha: str) -> str:
+    """The name receipts-publish.yml gives its run (its `run-name`): the run it publishes, and that run's commit.
+
+    It is the only exact link from a publish run back to the pull request's run: GitHub records a run
+    started by "workflow_run" on the main code's commit, under the bare workflow name.
+    """
+    return f"receipts-publish for {workflow} at {sha}"
+
+
+def finished_publishing(runs: list[dict], sha: str) -> list[dict] | None:
+    """The finished publish runs for the commit's checks and AI job, or None while either is missing or running.
+
+    Each publish run reads the newest finished run of both, and they run one at a time per commit, so the
+    last one to run posts everything there is: once both have finished, the comment is complete.
+    """
+    found: list[dict] = []
+    for workflow in PUBLISHED_RUNS:
+        mine = [r for r in runs if r.get("displayTitle") == publish_title(workflow, sha)]
+        if not mine or any(r.get("status") != "completed" for r in mine):
+            return None
+        found += mine
+    return found
+
+
+def _wait_for_publishing(repo: str, sha: str, *, minutes: int = 30) -> list[dict]:
+    """Wait until the publisher has finished for both of the commit's runs; return those publish runs."""
+    deadline = time.monotonic() + minutes * 60
+    while time.monotonic() < deadline:
+        runs = json.loads(_gh("run", "list", "--repo", repo, "--workflow", "receipts-publish.yml", "--json",
+                              "databaseId,status,conclusion,displayTitle,createdAt,updatedAt", "--limit", "20"))  # fmt: skip
+        done = finished_publishing(runs, sha)
+        if done:
+            return done
+        time.sleep(30)
+    raise RuntimeError(f"receipts-publish did not finish for both runs of {sha} within {minutes} minutes")
+
+
 def plan(entry: dict, mode: str, copy: Path, upstream: Path) -> dict:
     """What a replay will do, worked out without changing anything."""
     base, merge = entry["base_sha_for_replay"], entry["merge_commit_sha"]
@@ -196,18 +246,23 @@ def run_on_copy(
               "--body", text).strip()  # fmt: skip
     copy_number = url.rstrip("/").rsplit("/", 1)[-1]
     run = _wait_for(repo, "receipts-pr.yml", head_commit)
-    for artifact in ("receipts-run", "receipts-think"):
-        subprocess.run(["gh", "run", "download", str(run["databaseId"]), "--repo", repo, "-n", artifact, "-D",
+    # The AI job is a workflow of its own, started by the same pull request; switched off, its run ends
+    # "skipped" and keeps no file.
+    ai = _wait_for(repo, "receipts-ai.yml", head_commit)
+    for artifact, source in (("receipts-run", run), ("receipts-think", ai)):
+        subprocess.run(["gh", "run", "download", str(source["databaseId"]), "--repo", repo, "-n", artifact, "-D",
                         str(out / artifact)], check=False, capture_output=True)  # fmt: skip
-    published = _wait_for(repo, "receipts-publish.yml", head_commit, minutes=30)  # started by the run
+    published = _wait_for_publishing(repo, head_commit)  # started by the two runs
     comments = json.loads(_gh("api", f"repos/{repo}/issues/{copy_number}/comments"))
     mine = [c["body"] for c in comments if "<!-- receipts:comment -->" in c.get("body", "")]
     (out / "comment.md").write_text(mine[-1] if mine else "")
     _gh("pr", "close", copy_number, "--repo", repo, "--delete-branch")
-    return {"copy_pull_request": copy_number, "run": run["databaseId"], "base_commit": base_commit,
+    return {"copy_pull_request": copy_number, "run": run["databaseId"], "ai_run": ai["databaseId"],
+            "ai_conclusion": ai.get("conclusion"), "base_commit": base_commit,
             "head_commit": head_commit, "comment_posted": bool(mine),
             "times": {"run_started": run.get("createdAt"), "checks_ended": run.get("updatedAt"),
-                      "comment_ended": published.get("updatedAt")}}  # fmt: skip
+                      "ai_ended": ai.get("updatedAt"),
+                      "comment_ended": max(p.get("updatedAt") or "" for p in published)}}  # fmt: skip
 
 
 def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, extra_tests: Path | None,
