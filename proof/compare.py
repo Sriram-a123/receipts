@@ -111,6 +111,8 @@ def _one(replays: Path, results: Path, number: int) -> dict[str, Any]:
             "written": writing.get("written") if wrote else None,
             "kept": len(writing.get("kept", [])) if wrote else None,
             "caught": (writing.get("planted") or {}).get("after", existing) if wrote else None,
+            # why each written test that was not kept was dropped (the gates' own words), for the reader of the table
+            "dropped": [str(d.get("reason", "")) for d in writing.get("dropped", [])] if wrote else [],
         },
         "author": caught_with(planted, replays / f"{number}-merged"),
         "plain_claude": caught_with(planted, replays / f"{number}-plain-ai"),

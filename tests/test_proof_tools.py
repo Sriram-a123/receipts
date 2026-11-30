@@ -458,7 +458,7 @@ def test_the_three_sets_of_tests_are_counted_on_the_same_planted_bugs():
     assert (planted["total"], planted["existing"]) == (16, 14)
     assert planted["author"] == {"tests": 9, "caught": 15, "fail_before_pass_after": 2}
     assert planted["plain_claude"]["tests"] == 2 and planted["plain_claude"]["caught"] == 15
-    assert planted["receipts"]["written"] is None
+    assert planted["receipts"]["written"] is None and planted["receipts"]["dropped"] == []
     assert planted["receipts"]["status"].startswith("a test fails because of this change")
     assert row["note"]["authors_files"] == ["13509.bugfix.rst"] and row["note"]["receipts_type"] == "bugfix"
     assert row["cost_usd"]["plain_claude"] == pytest.approx(0.0977, abs=0.0001)
