@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -100,10 +101,17 @@ def collect(before: Path, after: Path, out: Path) -> int:
     patch = tests_patch(before, after)
     out.mkdir(parents=True, exist_ok=True)
     (out / "tests.patch").write_text(patch)
-    print(
-        f"{patch.count('+def test')} test function(s) written by plain Claude; patch in {out / 'tests.patch'}"
-    )
+    print(f"{tests_written(patch)} test function(s) written by plain Claude; patch in {out / 'tests.patch'}")
     return 0
+
+
+def tests_written(patch: str) -> int:
+    """How many test functions the patch adds: "def test…" or "async def test…", at any depth (in a class too).
+
+    The count once looked only for "+def test" at the start of a line: of plain Claude's seven tests of 30 Nov
+    2026 it found one, because the others are "async def", inside a class, or both.
+    """
+    return len(re.findall(r"^\+[ \t]*(?:async[ \t]+)?def test", patch, flags=re.MULTILINE))
 
 
 def main(argv: list[str] | None = None) -> int:

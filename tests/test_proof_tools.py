@@ -372,6 +372,20 @@ def test_scores_for_the_pilot_and_the_hidden_bug_group(tmp_path):
     assert totals["hidden_bugs_locked_in_without_question"] == "1 of 1"
 
 
+def test_plain_claudes_tests_are_counted_whatever_their_shape():
+    # REAL lines of the tests plain Claude wrote on 30 Nov 2026 (four of its seven): a plain function, an async
+    # one, and two async methods of a test class. Counting only "+def test" at the start of a line found one.
+    patch = (
+        "+def test_absolute_url_ssl_connection() -> None:\n"
+        "+async def test_timeout_property(make_client_request: _RequestMaker) -> None:\n"
+        "+    async def test_empty_first_chunk_deflate(self, protocol: BaseProtocol) -> None:\n"
+        "+    async def test_read_base64_multiline_decode(self) -> None:\n"
+        "+    result = await obj.read_chunk()  # not a test: no def\n"
+        " def test_already_there() -> None:\n"
+    )
+    assert plain_ai.tests_written(patch) == 4
+
+
 def test_plain_claudes_folder_is_taken_only_after_the_jobs_secret_scan_marked_it(tmp_path):
     before, after, out = tmp_path / "before", tmp_path / "after", tmp_path / "out"
     (before / "tests").mkdir(parents=True)

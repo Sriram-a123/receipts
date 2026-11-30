@@ -135,3 +135,30 @@ def test_record_command_writes_the_map_and_carries_the_history_forward(tmp_path)
         test_map = json.load(handle)
     assert test_map["commit"] == "second"
     assert SETTER in test_map["functions"]
+
+
+def test_record_command_refuses_coverage_that_names_no_test(tmp_path, capsys):
+    """Tests ran (the REAL JUnit report), but the coverage was not recorded per test: no map is written.
+
+    30 Nov 2026: the recorder accepted such a file from the replays of aiohttp's older versions, and every later
+    step read the empty map as "no test runs this code". The coverage file here is made by coverage.py itself.
+    """
+    import runpy
+
+    import coverage
+
+    from receipts.cli import main
+
+    (tmp_path / "aiohttp").mkdir()
+    module = tmp_path / "aiohttp" / "plain.py"
+    module.write_text("VALUE = 1\n")
+    recorder = coverage.Coverage(data_file=str(tmp_path / "plain.coverage"), include=[str(module)])
+    recorder.start()
+    runpy.run_path(str(module))
+    recorder.stop()
+    recorder.save()
+    code = main(["record", "--coverage", str(tmp_path / "plain.coverage"), "--junit", str(SAMPLE / "junit.xml"),
+                 "--root", str(tmp_path), "--package-prefix", "aiohttp/", "--commit", "c", "--out", str(tmp_path / "r")])  # fmt: skip
+    assert code == 1
+    assert "the coverage was not recorded per test" in capsys.readouterr().out
+    assert not (tmp_path / "r" / "test-map.json.gz").exists()

@@ -130,6 +130,14 @@ def _record(args: argparse.Namespace) -> int:
     test_map = build_test_map(args.coverage, args.root, package_prefix=package_prefix)
     test_map["commit"] = args.commit
     results = read_junit(args.junit)
+    if results and not test_map["tests"]:
+        # Tests ran, yet the coverage names none of them: it was not recorded per test. A map made from it would
+        # be empty, and every step after would read that as "no test runs this code" (30 Nov 2026: the replays of
+        # aiohttp's older versions, whose own pytest settings do not ask for it). Stop here and say so.
+        print("refused: the coverage was not recorded per test, so no test map can be made. Add"
+              ' "--cov=<the package>" and "--cov-context=test" to [box] pytest_args in .github/receipts.toml'
+              " (`receipts setup` proposes them when the project's own pytest settings lack them).")  # fmt: skip
+        return 1
     # Page 02, step 1's results: the number of tests and how long a full run takes (the comment shows both).
     test_map["tests_total"] = len(results)
     if args.seconds is not None:

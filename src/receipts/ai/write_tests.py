@@ -48,7 +48,7 @@ from receipts.ai.agent import Agent
 from receipts.ai.model import Model
 from receipts.ai.note import CHECK_SCHEMA
 from receipts.ai.workspace import Runner, Workspace, numbered_gaps
-from receipts.box import single_run_args
+from receipts.box import TIMED_OUT_EXIT, single_run_args
 from receipts.changes import folders_of_tests
 from receipts.code_map import function_spans
 from receipts.gates import Candidate, behaviour_rows, both_fail, decide, patch_for
@@ -408,6 +408,13 @@ class TestWriting:
             "questions": questions,
             "patch": patch_for(kept, self._read, disclosure=self.disclosure),
             "planted": {"before": caught_before, "after": caught_before + len(newly), "total": len(planted)},
+            # The changed lines no existing test ran that a kept test now runs: the comment no longer lists them
+            # under "no test runs these changed lines" (30 Nov 2026: it listed them right under the tests).
+            "lines_now_run": [
+                {"path": g["path"], "line": g["line"]}
+                for g in ws.gaps
+                if g["kind"] == "no test runs this line" and g["id"] in closed_by_kept
+            ],
             "agent": self.agent_runs,
             "feedback": feedback,
         }
@@ -437,8 +444,21 @@ class BoxCandidateRunner:
     )
 
     def _pytest(
-        self, workdir: Path, tests: list[str], *, coverage: bool = False, seconds: int = SECONDS_PER_BUG
+        self,
+        workdir: Path,
+        tests: list[str],
+        *,
+        coverage: bool = False,
+        seconds: int = SECONDS_PER_BUG,
+        after_run: Callable[[], None] | None = None,
     ) -> dict[str, str | None]:
+        """One box run of these tests; `after_run` is called after each box run that left a report.
+
+        A run of several tests that leaves no report is run again one test at a time: one test stopped the
+        whole run (it hung until the time limit, or broke pytest), and alone each test gets its own result.
+        30 Nov 2026, aiohttp's pull request 13001: two written tests ran together, the run left no report, and
+        both were dropped as "the box gave no result".
+        """
         self.counter += 1
         (workdir / self.scratch).mkdir(exist_ok=True)
         report = workdir / self.scratch / f"written-{self.counter}.xml"
@@ -450,7 +470,17 @@ class BoxCandidateRunner:
             cwd=workdir, check=False, capture_output=True, text=True, errors="replace",
         )  # fmt: skip
         if not report.exists():  # "no result", never a failure (receipts.measure.outcome_of)
-            return {t: f"{NO_REPORT}: {(done.stderr or done.stdout)[-300:]}" for t in tests}
+            if len(tests) > 1:
+                alone: dict[str, str | None] = {}
+                for test in tests:
+                    alone.update(self._pytest(workdir, [test], coverage=coverage, seconds=seconds,
+                                              after_run=after_run))  # fmt: skip
+                return alone
+            why = (f"it did not finish within {seconds} s" if done.returncode == TIMED_OUT_EXIT
+                   else (done.stderr or done.stdout)[-300:])  # fmt: skip
+            return {t: f"{NO_REPORT}: {why}" for t in tests}
+        if after_run is not None:
+            after_run()
         failed = {f["test"].split("[")[0]: f["text"] for f in failures_from_report(report)}
         return {t: failed.get(t) for t in tests}
 
@@ -463,16 +493,20 @@ class BoxCandidateRunner:
         if key not in self._new_cache:
             coverage_file = self.new_dir / ".coverage"
             coverage_file.unlink(missing_ok=True)
-            results = self._pytest(self.new_dir, list(key), coverage=True)
             lines: dict[str, set[tuple[str, int]]] = {}
-            if coverage_file.exists():
-                data = CoverageData(str(coverage_file))
-                data.read()
-                for path, measured in relative_measured(data, self.new_dir).items():
-                    for line, contexts in data.contexts_by_lineno(measured).items():
-                        for test in filter(None, map(context_to_node_id, contexts)):
-                            lines.setdefault(test.split("[")[0].split("::")[-1], set()).add((path, line))
-                coverage_file.unlink(missing_ok=True)
+
+            def collect() -> None:  # after each box run: the lines its tests ran, then the file is cleared
+                if coverage_file.exists():
+                    data = CoverageData(str(coverage_file))
+                    data.read()
+                    for path, measured in relative_measured(data, self.new_dir).items():
+                        for line, contexts in data.contexts_by_lineno(measured).items():
+                            for test in filter(None, map(context_to_node_id, contexts)):
+                                lines.setdefault(test.split("[")[0].split("::")[-1], set()).add((path, line))
+                    coverage_file.unlink(missing_ok=True)
+
+            results = self._pytest(self.new_dir, list(key), coverage=True, after_run=collect)
+            coverage_file.unlink(missing_ok=True)  # a run that left no report may still have left this file
             self._new_cache[key] = (self._by_name(results), lines)
         return self._new_cache[key]
 

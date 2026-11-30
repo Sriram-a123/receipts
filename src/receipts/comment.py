@@ -304,9 +304,17 @@ def _tests_part(run: Any, context: Context) -> list[str]:
         sentence = reason.rstrip(".")
         lines.append(f"Written tests: none. {sentence[:1].upper()}{sentence[1:]}.")
     gaps = measure.get("gaps", [])
+    # Step 6 found these gaps before any test was written. What the kept tests have closed since is left out: a
+    # planted bug one of them catches, a changed line one of them runs.
+    kept_tests = writing.get("kept") or []
+    caught_since = {(c.get("path"), c.get("line"), str(c.get("before", "")).strip())
+                    for test in kept_tests for c in test.get("catches", [])}  # fmt: skip
+    run_since = {(g.get("path"), g.get("line")) for g in writing.get("lines_now_run", [])}
     not_caught = [
-        g for g in gaps if g.get("kind") == "planted bug not caught" and g.get("outcome") == "not caught"
-    ]
+        g for g in gaps
+        if g.get("kind") == "planted bug not caught" and g.get("outcome") == "not caught"
+        and (g.get("path"), g.get("line"), str(g.get("before", "")).strip()) not in caught_since
+    ]  # fmt: skip
     for gap in not_caught[:MAX_NOT_CAUGHT_SHOWN]:
         lines.append(f"- Not caught: line {_int(gap.get('line'))} of {code(gap.get('path'), 100)}:"
                      f" {code(gap.get('before'), 100)} turned into {code(gap.get('after'), 100)}, and no test"
@@ -315,11 +323,15 @@ def _tests_part(run: Any, context: Context) -> list[str]:
         lines.append(f"- … and {len(not_caught) - MAX_NOT_CAUGHT_SHOWN} more planted bugs no test caught.")
     unrun: dict[str, list[int]] = {}
     for gap in gaps:
-        if gap.get("kind") == "no test runs this line":
+        if (
+            gap.get("kind") == "no test runs this line"
+            and (gap.get("path"), gap.get("line")) not in run_since
+        ):
             unrun.setdefault(str(gap.get("path", "")), []).append(_int(gap.get("line")))
+    start = "Even with these tests, no test runs" if kept_tests else "No test runs"
     for path, numbers in sorted(unrun.items()):
         shown = ", ".join(str(n) for n in numbers[:12]) + (" …" if len(numbers) > 12 else "")
-        lines.append(f"- No test runs these changed lines of {code(path, 100)}: {shown}.")
+        lines.append(f"- {start} these changed lines of {code(path, 100)}: {shown}.")
     if measure.get("sampled"):
         lines.append("- The planted bugs were sampled: a limit on their number or their time was reached.")
     return lines or ["Nothing to measure: no line of the project's own code changed."]

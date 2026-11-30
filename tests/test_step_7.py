@@ -433,6 +433,44 @@ def test_the_together_run_gets_the_chosen_runs_measured_time(tmp_path):
     assert "--time-limit 560 " in (tmp_path / "asked.txt").read_text()  # not a fixed 60 s for a whole run
 
 
+def _box_where_one_test_hangs(tmp_path: Path) -> list[str]:
+    """A stand-in for the box: a run that holds test_hangs writes no report and ends as the box's time limit ends
+    a run (exit 124); any other run writes a JUnit report in which its tests pass. It notes each run it was asked."""
+    script = tmp_path / "box.py"
+    script.write_text(
+        "import sys, pathlib\n"
+        f"log = pathlib.Path({str(tmp_path / 'asked.txt')!r})\n"
+        "tests = [a for a in sys.argv[1:] if '::' in a]\n"
+        "log.write_text((log.read_text() if log.exists() else '') + ' '.join(t.split('::')[-1] for t in tests) + '\\n')\n"
+        "if any(t.endswith('test_hangs') for t in tests):\n"
+        "    sys.exit(124)\n"
+        "report = next(a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--junitxml='))\n"
+        "cases = ''.join(f'<testcase classname=\"tests.test_core_receipts\" name=\"{t.split(\"::\")[-1]}\"/>' for t in tests)\n"
+        "pathlib.Path(report).write_text(f'<testsuites><testsuite>{cases}</testsuite></testsuites>')\n"
+    )  # fmt: skip
+    return [sys.executable, str(script)]
+
+
+def test_one_test_that_hangs_does_not_take_the_others_results_with_it(tmp_path):
+    # aiohttp's pull request 13001 (30 Nov 2026): two written tests ran in one box run, the run left no report, and
+    # both were dropped as "the box gave no result". Now each is run again alone, so only the one that hangs is.
+    from receipts.ai.write_tests import BoxCandidateRunner
+
+    (tmp_path / "new").mkdir()
+    runner = BoxCandidateRunner(box_cli=_box_where_one_test_hangs(tmp_path), new_dir=tmp_path / "new",
+                                old_dir=tmp_path, chosen_targets=[])  # fmt: skip
+    fine = _candidate("test_fine", "def test_fine():\n    assert parse(None) == ''\n")
+    hangs = _candidate("test_hangs", "def test_hangs():\n    assert parse(None) == ''\n")
+    results = runner.on_new([fine, hangs])
+    assert results["test_fine"] is None  # it passed, in a run of its own
+    assert results["test_hangs"] == "the box produced no report: it did not finish within 60 s"
+    assert (tmp_path / "asked.txt").read_text().splitlines() == [
+        "test_fine test_hangs",
+        "test_fine",
+        "test_hangs",
+    ]
+
+
 def test_on_the_old_code_the_written_tests_sit_in_the_old_version_of_their_file(tmp_path):
     from receipts.ai.write_tests import BoxCandidateRunner
 

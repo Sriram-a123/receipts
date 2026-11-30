@@ -199,6 +199,37 @@ def test_note_not_written_says_why(tmp_path):
     assert "AI cost" not in body
 
 
+def test_what_the_kept_tests_closed_is_no_longer_listed_as_a_gap(tmp_path):
+    # The demo copy's pull request 7 after its fix (30 Nov 2026), in the same shape: step 6 found the new lines run
+    # by no test and one planted bug not caught; Receipts then kept a test that runs those lines and catches that
+    # bug. The comment listed all six lines as "No test runs these changed lines", right under that test.
+    run_dir = _run_dir(tmp_path, PASSING, [])
+    bug = {"path": "aiohttp/web_response.py", "line": 288, "before": "seconds = (value - datetime.date(1970, 1, 1))",
+           "after": "seconds = (value - datetime.date(1970, 1, 2))"}  # fmt: skip
+    (run_dir / "measure.json").write_text(json.dumps({"grade": "all the tests together catch 0 of 1 planted bugs",
+        "gaps": [*({"kind": "no test runs this line", "path": "aiohttp/web_response.py", "line": n} for n in (286, 287, 288, 291)),
+                 {"kind": "planted bug not caught", "outcome": "not caught", **bug}]}))  # fmt: skip
+    writing = {"status": "ran", "written": 3, "planted": {"before": 0, "after": 1, "total": 1}, "dropped": [],
+               "kept": [{"test": "test_last_modified_date", "pins_down": "A plain date sets midnight UTC.",
+                         "receipt": "change", "catches": [bug]}],
+               "lines_now_run": [{"path": "aiohttp/web_response.py", "line": n} for n in (286, 287, 288)],
+               "patch": "--- a/tests/test_x.py\n+++ b/tests/test_x.py\n+def test_last_modified_date():\n"}  # fmt: skip
+    think = {"status": "ran", "real_calls": True, "cost_usd": 0.16, "writing": writing,
+             "note": {"status": "not needed", "reason": "x"}}  # fmt: skip
+    body = render(load_run(run_dir, _with_think(tmp_path, think)), _context())
+    assert (
+        "- Even with these tests, no test runs these changed lines of `aiohttp/web_response.py`: 291." in body
+    )
+    assert "- Not caught:" not in body and "286" not in body.split("</details>")[-1]
+    # With no kept test, step 6's gaps stand as they are.
+    think["writing"] = {"status": "ran", "written": 1, "kept": [],
+                        "dropped": [{"test": "t", "reason": "it did not load"}]}  # fmt: skip
+    (tmp_path / "second").mkdir()
+    body = render(load_run(run_dir, _with_think(tmp_path / "second", think)), _context())
+    assert "- No test runs these changed lines of `aiohttp/web_response.py`: 286, 287, 288, 291." in body
+    assert body.count("- Not caught:") == 1
+
+
 def test_tests_part_with_grade_table_guards_questions_and_patch(tmp_path):
     run_dir = _run_dir(tmp_path, PASSING, [])
     (run_dir / "measure.json").write_text(json.dumps({"grade": "all the tests together catch 2 of 7 planted bugs",
