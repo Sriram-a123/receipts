@@ -249,6 +249,13 @@ def test_claims_must_quote_the_pull_request():
     ]}])  # fmt: skip
     claims = list_claims(model, {"title": "Accept None", "body": "parse now accepts None."}, "", "")
     assert [c["claim"] for c in claims] == ["parse(None) returns ''"]
+    # A claim can come from the title alone (REAL: aiohttp's 5313, title "Warn on naive datetime passed to
+    # last_modified", text "Fixes #5304"): the call is told so, and the title's words pass the check.
+    assert "the title's words count" in model.questions[0]["instructions"]
+    title_only = StandInModel([{"claims": [{"claim": "A naive datetime now warns",
+                                            "sentence": "Warn on naive datetime passed to last_modified"}]}])  # fmt: skip
+    pull = {"title": "Warn on naive datetime passed to last_modified", "body": "Fixes #5304"}
+    assert [c["claim"] for c in list_claims(title_only, pull, "", "")] == ["A naive datetime now warns"]
 
 
 def _writing(tmp_path, agent, runner, small_answers) -> tuple[TestWriting, dict]:

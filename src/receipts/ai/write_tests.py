@@ -114,8 +114,11 @@ def list_claims(model: Model, pull: dict[str, Any], issue: str, change: str) -> 
     material = {"pull_request.title": pull.get("title") or "", "pull_request.text": pull.get("body") or "",
                 "issue": issue} if not inferred else {"change": change}  # fmt: skip
     answer = model.ask(
+        # The title counts: on aiohttp's 5313 (30 Nov 2026) the title said what the change does ("Warn on naive
+        # datetime passed to last_modified"), the text only "Fixes #5304", and no claim was listed.
         "List what this pull request says it does, as a short list: things that should now be true. For each, "
-        "quote the one sentence it comes from, word for word."
+        "quote the words it comes from, word for word: from its title, its text or the issue it answers (the "
+        "title's words count)."
         + (
             " There is no text: infer the claims from the change, and quote the changed line."
             if inferred
