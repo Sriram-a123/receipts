@@ -597,8 +597,9 @@ def _note_part(run: Any) -> list[str]:
     if status == "drafted":
         where = note.get("path") or note.get("file", "")
         lines += [f"Draft for {code(where, 120)}:", "", fenced(note.get("text", ""), "rst", 1500), ""]
-        lines.append(f"Why \"{prose(note.get('type', ''), 40)}\": {prose(note.get('type_reason', ''), 200)}."
-                     f" {compared}")  # fmt: skip
+        # The reason is the AI's own sentence and often ends with a full stop already: never two.
+        reason = prose(note.get("type_reason", ""), 200).rstrip(". ")
+        lines.append(f'Why "{prose(note.get("type", ""), 40)}": {reason}. {compared}')
         lines.append("Sources: " + ", ".join(prose(s, 40) for s in note.get("sources", [])) + ".")
         lines.append("Checked: accepted by the project's own tool; every name of the project's code in it exists;"
                      " no issue number in the text; every sentence backed by its source.")  # fmt: skip

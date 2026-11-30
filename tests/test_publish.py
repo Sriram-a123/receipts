@@ -442,3 +442,21 @@ def test_the_counts_in_short_add_up_and_one_more_bug_is_one_bug():
     assert "All 4,840 existing tests ran: 4,766 passed, 74 skipped" in render(run(4766, 0, 74), _context())
     assert "All 256 existing tests ran: all passed" in render(run(256, 0, 0), _context())
     assert "… and 1 more planted bug no test caught." in render(run(256, 0, 0, not_caught=4), _context())
+
+
+def test_the_reason_for_the_notes_type_ends_with_one_full_stop(tmp_path):
+    # REAL (aiohttp's pull request 5313 replayed, 30 Nov 2026): the AI's reason ended with a full stop and the
+    # comment added its own: "... or change packaging.. Interface comparison: ...".
+    reason = ("The change makes passing a naive datetime to last_modified emit a DeprecationWarning. It warns "
+              "about existing usage and does not fix a defect or change packaging.")  # fmt: skip
+    think = {"status": "ran", "real_calls": True, "cost_usd": 0.13,
+             "interface": {"added": [], "removed": [], "reshaped": []},
+             "note": {"status": "drafted", "type": "deprecation", "type_reason": reason,
+                      "file": "5304.deprecation.rst", "sources": ["pull_request.title"],
+                      "text": "Passing a naive ``datetime`` to ``last_modified`` started to emit a ``DeprecationWarning``.",
+                      "cut": []}}  # fmt: skip
+    body = render(load_run(_run_dir(tmp_path, PASSING, []), _with_think(tmp_path, think)), _context())
+    assert (
+        "or change packaging. Interface comparison: 0 public names added" in body
+        and "packaging.." not in body
+    )
