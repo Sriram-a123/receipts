@@ -423,3 +423,23 @@ def test_four_line_form_says_why_no_note_is_suggested(tmp_path):
     assert "nothing needs your attention" in body
     assert "- **Release note:** no note suggested: the facts did not support any drafted sentence." in body
     assert "**Release note:** nothing supported." not in body
+
+
+def test_the_counts_in_short_add_up_and_one_more_bug_is_one_bug():
+    # 30 Nov 2026, aiohttp's pull request 13821 replayed: "All 4,842 existing tests ran: 4,766 passed, 2 failed"
+    # left 74 skipped tests unsaid, and "… and 1 more planted bugs no test caught." (the REAL counts of that run).
+    def run(passed, failed, skipped, not_caught=0):
+        chosen = TestCounts(total=passed + failed + skipped, passed=passed, failed=failed, skipped=skipped)
+        failures = [{"verdict": "caused", "turns_mark_red": True}] * failed
+        planted = [{"path": "aiohttp/x.py", "line": 10 + n, "operator": "o", "occurrence": 0, "before": "a",
+                    "after": "b", "outcome": "not caught"} for n in range(not_caught)]  # fmt: skip
+        return RunResults(choice={"everything": True, "targets": {}}, chosen=chosen, full=None,
+                          investigation=failures, timings={},
+                          measure={"gaps": [], "planted": planted, "grade": "g"})  # fmt: skip
+
+    body = render(run(4766, 2, 74), _context())
+    assert "All 4,842 existing tests ran: 4,766 passed, 2 failed, 74 skipped" in body
+    assert "All 4,842 existing tests ran: all passed" not in render(run(4766, 0, 74), _context())
+    assert "All 4,840 existing tests ran: 4,766 passed, 74 skipped" in render(run(4766, 0, 74), _context())
+    assert "All 256 existing tests ran: all passed" in render(run(256, 0, 0), _context())
+    assert "… and 1 more planted bug no test caught." in render(run(256, 0, 0, not_caught=4), _context())

@@ -68,7 +68,8 @@ from receipts.changes import (
 
 EVERY_TEST_REASONS = {
     EVERYTHING: "is on the project's run_everything list",
-    OTHER: "is outside the package, the tests and the no_tests_read list, so it can affect anything",
+    # Not "outside the package": a C source such as aiohttp/_cparser.pxd sits inside the package's folder.
+    OTHER: "is neither the package's Python code, nor a test, nor on the no_tests_read list, so it can affect anything",
 }
 
 

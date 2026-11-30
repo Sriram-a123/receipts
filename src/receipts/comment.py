@@ -216,12 +216,15 @@ def _in_short(run: Any, context: Context) -> str:
         ran = f"{chosen.total:,} of {_int(total):,} existing tests ran"
     else:
         ran = f"{chosen.total:,} chosen existing tests ran"
+    # Skipped tests are counted too, so the numbers add up: on 30 Nov 2026 "All 4,842 existing tests ran: 4,766
+    # passed, 2 failed" left 74 skipped tests unsaid.
+    skipped = f", {chosen.skipped:,} skipped" if chosen.skipped else ""
     if chosen.failed == 0:
-        sentences = [f"{ran}: all passed"]
+        sentences = [f"{ran}: {chosen.passed:,} passed{skipped}" if skipped else f"{ran}: all passed"]
     else:
         caused = _caused(run)
         tail = f", {caused} caused by this change" if caused else ", none caused by this change"
-        sentences = [f"{ran}: {chosen.passed:,} passed, {chosen.failed:,} failed{tail}"]
+        sentences = [f"{ran}: {chosen.passed:,} passed, {chosen.failed:,} failed{skipped}{tail}"]
     writing = _writing(run)
     if writing.get("kept"):
         sentences.append(f"{len(writing['kept'])} new test(s) are proposed")
@@ -320,7 +323,8 @@ def _tests_part(run: Any, context: Context) -> list[str]:
                      f" {code(gap.get('before'), 100)} turned into {code(gap.get('after'), 100)}, and no test"
                      f" noticed.")  # fmt: skip
     if len(not_caught) > MAX_NOT_CAUGHT_SHOWN:
-        lines.append(f"- … and {len(not_caught) - MAX_NOT_CAUGHT_SHOWN} more planted bugs no test caught.")
+        more = len(not_caught) - MAX_NOT_CAUGHT_SHOWN
+        lines.append(f"- … and {more} more planted {'bug' if more == 1 else 'bugs'} no test caught.")
     unrun: dict[str, list[int]] = {}
     for gap in gaps:
         if (
