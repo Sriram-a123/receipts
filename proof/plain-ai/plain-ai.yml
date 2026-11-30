@@ -14,8 +14,9 @@
 #   - Claude Code's sandbox is on (settings.json): its commands reach only
 #     Python's package site; web fetching and web search are denied.
 #   - The job can only read the repository; the checkout keeps no token.
-#   - Before the folder is kept, a check stops the job if any file holds a
-#     credential-shaped text.
+#   - Before the folder is kept, a check stops the job if any file plain Claude
+#     added or changed holds a credential-shaped text (aiohttp's own test keys,
+#     there before it ran, are the baseline).
 
 name: plain-ai
 
@@ -64,11 +65,25 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
-      - name: Stop if the secret scanner finds anything in what plain Claude wrote; mark the folder as scanned
+      - name: What plain Claude's run did (its own report's counts only, never its text)
         run: |
-          "$RUNNER_TEMP/gitleaks" dir "$RUNNER_TEMP/after" --no-banner --redact --exit-code 1
+          jq -r '"error: \(.is_error) | ended: \(.subtype) | turns: \(.num_turns) | cost: $\(.total_cost_usd) | seconds: \((.duration_ms // 0) / 1000)"' \
+            "$RUNNER_TEMP/claude-result.json" || echo "plain Claude's report could not be read"
+      - name: Stop if the secret scanner finds anything plain Claude added; mark the folder as scanned
+        env:
+          PULL: ${{ inputs.pull }}
+        run: |
+          # aiohttp's own code holds sample keys and certificates for its tests, so scanning the whole folder stopped
+          # the first runs (30 Nov 2026: 8 findings). The folder as it was before plain Claude ran is the baseline;
+          # only what is new in the folder after it stops the job. Both are scanned from inside their folder, so a
+          # file has the same path in both.
+          (cd "$PULL/work" && "$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 0 \
+            --report-format json --report-path "$RUNNER_TEMP/baseline.json")
+          echo "findings already in aiohttp's code before plain Claude ran: $(jq length "$RUNNER_TEMP/baseline.json")"
+          (cd "$RUNNER_TEMP/after" && "$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 1 \
+            --baseline-path "$RUNNER_TEMP/baseline.json")
           "$RUNNER_TEMP/gitleaks" stdin --no-banner --redact --exit-code 1 < "$RUNNER_TEMP/claude-result.json"
-          echo "gitleaks ${GITLEAKS_VERSION:-8.30.1} found nothing" > "$RUNNER_TEMP/after/.secret-scan-passed"
+          echo "gitleaks ${GITLEAKS_VERSION:-8.30.1} found nothing new" > "$RUNNER_TEMP/after/.secret-scan-passed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plain-ai-${{ inputs.pull }}
