@@ -47,7 +47,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RECEIPTS_SOURCE: git+https://github.com/Sriram-a123/receipts@b13422b062633f04e4199b09f748fb9ffdf4573b
+  RECEIPTS_SOURCE: git+https://github.com/Sriram-a123/receipts@7a4acd4df831e0c917be02d95d4baf4437a40d27
   GITLEAKS_VERSION: "8.30.1"
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
