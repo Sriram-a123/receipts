@@ -24,6 +24,9 @@ WHY this particular way
     - A pull request on which Receipts wrote no tests because the change itself broke a test is reported as that,
       never as a zero.
     - A replay that is missing is reported as missing, never left out.
+    - A pull request being replayed again (its earlier results moved to results/earlier-version-<version>/ while
+      the new ones are made) is reported from the earlier results until ALL its new replays are finished: the
+      table never shows a gap, and never mixes replays of two versions in one row.
 
 EXAMPLE
     uv run python proof/compare.py      # writes proof/results/comparison.json and prints the table
@@ -59,8 +62,36 @@ def caught_with(hidden_planted: list[dict[str, Any]], other: Path) -> dict[str, 
             "fail_before_pass_after": sum(1 for o in measure.get("own_tests", []) if o.get("proof"))}  # fmt: skip
 
 
+def finished(replays: Path, results: Path, number: int) -> bool:
+    """All the replays of one pull request are finished in `replays`: each wrote its replay.json, its last file."""
+    patch = results / "plain-ai" / str(number) / "tests.patch"
+    modes = ["hidden", "merged"] + (["plain-ai"] if patch.exists() and patch.read_text().strip() else [])
+    return (replays / f"{number}-hidden" / "receipts-run" / "measure.json").exists() and all(
+        (replays / f"{number}-{mode}" / "replay.json").exists() for mode in modes
+    )
+
+
+def replays_of(results: Path, number: int) -> Path:
+    """Where to read this pull request's replays: `results`, or the newest earlier-version folder that has them all."""
+    if finished(results, results, number):
+        return results
+    for earlier in sorted(
+        results.glob("earlier-version-*"), key=lambda folder: folder.stat().st_mtime, reverse=True
+    ):
+        if finished(earlier, results, number):
+            return earlier
+    return results
+
+
 def one(results: Path, number: int) -> dict[str, Any]:
-    hidden = results / f"{number}-hidden"
+    replays = replays_of(results, number)
+    row = _one(replays, results, number)
+    row["replays"] = "." if replays == results else replays.name
+    return row
+
+
+def _one(replays: Path, results: Path, number: int) -> dict[str, Any]:
+    hidden = replays / f"{number}-hidden"
     row: dict[str, Any] = {"pull": number}
     measure = _json(hidden / "receipts-run" / "measure.json")
     if measure is None:
@@ -81,8 +112,8 @@ def one(results: Path, number: int) -> dict[str, Any]:
             "kept": len(writing.get("kept", [])) if wrote else None,
             "caught": (writing.get("planted") or {}).get("after", existing) if wrote else None,
         },
-        "author": caught_with(planted, results / f"{number}-merged"),
-        "plain_claude": caught_with(planted, results / f"{number}-plain-ai"),
+        "author": caught_with(planted, replays / f"{number}-merged"),
+        "plain_claude": caught_with(planted, replays / f"{number}-plain-ai"),
     }
     plain_run = _json(results / "plain-ai" / str(number) / "run.json")
     patch = results / "plain-ai" / str(number) / "tests.patch"

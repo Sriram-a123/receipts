@@ -468,10 +468,30 @@ def test_the_three_sets_of_tests_are_counted_on_the_same_planted_bugs():
     )
     assert line.endswith("| 15 of 16 (2 test(s)) |")
     # A pull request whose replays are not there is reported, never left out.
-    assert compare.one(FIXTURES / "comparison_13509", 13001) == {
-        "pull": 13001,
-        "status": "the hidden replay is missing",
-    }
+    assert compare.one(FIXTURES / "comparison_13509", 13001)["status"] == "the hidden replay is missing"
+
+
+def test_a_pull_request_being_replayed_again_is_reported_from_its_earlier_results(tmp_path):
+    # While a pull request is replayed again on a newer version, its earlier results sit in
+    # results/earlier-version-<version>/ and the new ones arrive one replay at a time (REAL results of 13509).
+    results = tmp_path / "results"
+    earlier = results / "earlier-version-3ec2638"
+    earlier.mkdir(parents=True)
+    for mode in ("hidden", "merged", "plain-ai"):
+        shutil.copytree(FIXTURES / "comparison_13509" / f"13509-{mode}", earlier / f"13509-{mode}")
+    shutil.copytree(FIXTURES / "comparison_13509" / "plain-ai", results / "plain-ai")
+    row = compare.one(results, 13509)
+    assert row["status"] == "replayed" and row["replays"] == "earlier-version-3ec2638"
+    assert row["planted"]["author"]["caught"] == 15 and row["cost_usd"]["plain_claude"] is not None
+    # Two of its three new replays are in: still the earlier results, never a row mixed from two versions.
+    for mode in ("hidden", "merged"):
+        shutil.copytree(FIXTURES / "comparison_13509" / f"13509-{mode}", results / f"13509-{mode}")
+    assert compare.one(results, 13509)["replays"] == "earlier-version-3ec2638"
+    # All three are in: the new results.
+    shutil.copytree(FIXTURES / "comparison_13509" / "13509-plain-ai", results / "13509-plain-ai")
+    assert compare.one(results, 13509)["replays"] == "."
+    # Nothing finished anywhere: reported as missing.
+    assert compare.one(results, 13001)["status"] == "the hidden replay is missing"
 
 
 def test_plain_claudes_tests_are_counted_whatever_their_shape():
