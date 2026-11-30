@@ -73,6 +73,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -166,6 +167,32 @@ def _wait_for(repo: str, workflow: str, sha: str, *, minutes: int = 90) -> dict:
             return done[0]
         time.sleep(30)
     raise RuntimeError(f"{workflow} did not finish for {sha} within {minutes} minutes")
+
+
+def _download(repo: str, run_id: Any, artifact: str, folder: Path, *, required: bool, tries: int = 3,
+              seconds: int = 180, download: Any = subprocess.run) -> bool:  # fmt: skip
+    """Download one artifact of a run into `folder`; True when its files are there.
+
+    Each try has a time limit and a failed or stalled try is made again: on 30 Nov 2026 one `gh run download`
+    stalled for good and held the whole queue of replays, and a download that failed was silently skipped, which
+    left a replay's folder without the run's files. A required artifact that cannot be had stops the replay.
+    """
+    for _ in range(tries):
+        shutil.rmtree(folder, ignore_errors=True)  # a try that was cut may have left half of the files
+        try:
+            done = download(["gh", "run", "download", str(run_id), "--repo", repo, "-n", artifact, "-D", str(folder)],
+                            check=False, capture_output=True, timeout=seconds)  # fmt: skip
+        except subprocess.TimeoutExpired:
+            continue
+        if done.returncode == 0 and folder.is_dir() and any(folder.iterdir()):
+            return True
+        if not required:
+            return False  # an AI job that was switched off, or did not run, keeps no file
+    if required:
+        raise RuntimeError(
+            f"the artifact {artifact} of run {run_id} could not be downloaded in {tries} tries"
+        )
+    return False
 
 
 PUBLISHED_RUNS = ("receipts-pr", "receipts-ai")  # receipts-publish.yml starts once when each of these ends
@@ -277,9 +304,14 @@ def run_on_copy(
     # The AI job is a workflow of its own, started by the same pull request; switched off, its run ends
     # "skipped" and keeps no file.
     ai = _wait_for(repo, "receipts-ai.yml", head_commit)
-    for artifact, source in (("receipts-run", run), ("receipts-think", ai)):
-        subprocess.run(["gh", "run", "download", str(source["databaseId"]), "--repo", repo, "-n", artifact, "-D",
-                        str(out / artifact)], check=False, capture_output=True)  # fmt: skip
+    _download(repo, run["databaseId"], "receipts-run", out / "receipts-run", required=True)
+    _download(
+        repo,
+        ai["databaseId"],
+        "receipts-think",
+        out / "receipts-think",
+        required=ai.get("conclusion") == "success",
+    )
     published = _wait_for_publishing(repo, head_commit, ai_skipped=ai.get("conclusion") == "skipped")
     comments = json.loads(_gh("api", f"repos/{repo}/issues/{copy_number}/comments"))
     mine = [c["body"] for c in comments if "<!-- receipts:comment -->" in c.get("body", "")]

@@ -107,6 +107,37 @@ def test_the_replay_collects_only_after_both_publish_runs_have_finished():
     assert [r["displayTitle"] for r in only_checks] == [replay.publish_title("receipts-pr", sha)]
 
 
+def test_a_stalled_download_is_tried_again_and_a_missing_one_stops_the_replay(tmp_path):
+    # 30 Nov 2026: one "gh run download" stalled for good and held the whole queue of replays; stopped by hand, the
+    # replay went on without the run's files. Each try now has a time limit, and a required artifact must arrive.
+    calls = []
+
+    def stalls_once(command, **options):
+        calls.append(options["timeout"])
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(command, options["timeout"])
+        folder = Path(command[command.index("-D") + 1])
+        folder.mkdir(parents=True)
+        (folder / "measure.json").write_text("{}")
+        return subprocess.CompletedProcess(command, 0)
+
+    assert (
+        replay._download("o/r", 1, "receipts-run", tmp_path / "a", required=True, download=stalls_once)
+        is True
+    )
+    assert calls == [180, 180] and (tmp_path / "a" / "measure.json").exists()
+
+    def never(command, **options):
+        return subprocess.CompletedProcess(command, 1)
+
+    with pytest.raises(RuntimeError, match="could not be downloaded in 3 tries"):
+        replay._download("o/r", 1, "receipts-run", tmp_path / "b", required=True, download=never)
+    # The AI job's file is not required when that job was switched off: one try, and the replay goes on.
+    assert (
+        replay._download("o/r", 1, "receipts-think", tmp_path / "c", required=False, download=never) is False
+    )
+
+
 def test_the_main_code_is_reused_only_when_it_is_exactly_the_pull_requests_base(tmp_path):
     # Modes of one pull request run side by side: the second reuses the main code the first pushed, but only
     # when it is the very same tree; any other main code would compare the pull request with the wrong code.
