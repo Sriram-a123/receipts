@@ -65,6 +65,7 @@ EXAMPLE
         --repo Sriram-a123/aiohttp-receipts-demo            # prints the plan
     ... --go                                                # does it
     ... --mode merged --go --on-current-main                # the same pull request's main code, reused
+    ... --mode merged --go --on-current-main --resume       # picks up its own open pull request, if any
 """
 
 from __future__ import annotations
@@ -78,6 +79,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -169,30 +171,100 @@ def _wait_for(repo: str, workflow: str, sha: str, *, minutes: int = 90) -> dict:
     raise RuntimeError(f"{workflow} did not finish for {sha} within {minutes} minutes")
 
 
-def _download(repo: str, run_id: Any, artifact: str, folder: Path, *, required: bool, tries: int = 3,
-              seconds: int = 180, download: Any = subprocess.run) -> bool:  # fmt: skip
+def _artifact_id(repo: str, run_id: Any, artifact: str) -> int | None:
+    """The id of a run's artifact, found by its name; None when the run kept no such artifact."""
+    found = _gh("api", f"repos/{repo}/actions/runs/{run_id}/artifacts", "--jq",
+                f'[.artifacts[] | select(.name == "{artifact}" and (.expired | not)) | .id] | first // empty')  # fmt: skip
+    return int(found.strip()) if found.strip() else None
+
+
+def _fetch(path: str, target: Path, *, stall_seconds: int, poll: float = 5.0,
+           command: tuple[str, ...] = ("gh", "api")) -> bool:  # fmt: skip
+    """Write what `gh api <path>` sends into `target`. False when it failed, or sent nothing for `stall_seconds`.
+
+    A download is never cut for being slow, only for standing still. On 30 Nov 2026 GitHub sent artifacts at
+    about 55 KB/s, so one 38 MB artifact took about 12 minutes; a time limit on the whole download cut every try.
+    """
+    with target.open("wb") as sink:
+        process = subprocess.Popen([*command, path], stdout=sink, stderr=subprocess.DEVNULL)
+        size, still_since = -1, time.monotonic()
+        while process.poll() is None:
+            time.sleep(poll)
+            now = target.stat().st_size
+            if now != size:
+                size, still_since = now, time.monotonic()
+            elif time.monotonic() - still_since > stall_seconds:
+                process.kill()
+                process.wait()
+                return False
+    return process.returncode == 0
+
+
+def _download(repo: str, run_id: Any, artifact: str, folder: Path, *, required: bool, tries: int = 4,
+              stall_seconds: int = 120, pause: float = 10.0, artifact_id: Any = None, fetch: Any = None) -> bool:  # fmt: skip
     """Download one artifact of a run into `folder`; True when its files are there.
 
-    Each try has a time limit and a failed or stalled try is made again: on 30 Nov 2026 one `gh run download`
-    stalled for good and held the whole queue of replays, and a download that failed was silently skipped, which
-    left a replay's folder without the run's files. A required artifact that cannot be had stops the replay.
+    A download that stands still is cut and made again (`_fetch`); a slow one is waited for. A download that
+    failed was once skipped without a word, which left a replay's folder without the run's files: now a
+    required artifact that cannot be had stops the replay. The AI job's artifact is not required when that job
+    was switched off: its run keeps no file.
     """
-    for _ in range(tries):
+    artifact_id = artifact_id or _artifact_id
+    fetch = fetch or _fetch
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(pause)
         shutil.rmtree(folder, ignore_errors=True)  # a try that was cut may have left half of the files
         try:
-            done = download(["gh", "run", "download", str(run_id), "--repo", repo, "-n", artifact, "-D", str(folder)],
-                            check=False, capture_output=True, timeout=seconds)  # fmt: skip
-        except subprocess.TimeoutExpired:
+            number = artifact_id(repo, run_id, artifact)
+        except RuntimeError:  # GitHub did not answer the listing: try again
             continue
-        if done.returncode == 0 and folder.is_dir() and any(folder.iterdir()):
+        if number is None:
+            if not required:
+                return False
+            continue
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        archive = folder.parent / f".{artifact}.zip"
+        try:
+            if fetch(f"repos/{repo}/actions/artifacts/{number}/zip", archive, stall_seconds=stall_seconds):
+                with zipfile.ZipFile(archive) as packed:
+                    packed.extractall(folder)
+        except zipfile.BadZipFile:  # cut short: try again
+            continue
+        finally:
+            archive.unlink(missing_ok=True)
+        if folder.is_dir() and any(folder.iterdir()):
             return True
-        if not required:
-            return False  # an AI job that was switched off, or did not run, keeps no file
     if required:
         raise RuntimeError(
             f"the artifact {artifact} of run {run_id} could not be downloaded in {tries} tries"
         )
     return False
+
+
+def _open_pull_request(repo: str, branch: str) -> dict[str, Any] | None:
+    """The open pull request of `branch` on the copy, or None."""
+    found = json.loads(_gh("pr", "list", "--repo", repo, "--head", branch, "--state", "open",
+                           "--json", "number,headRefOid"))  # fmt: skip
+    return found[0] if found else None
+
+
+def picked_up(copy: Path, head_commit: str, base_commit: str, tree: str) -> str:
+    """`head_commit` when it is this replay's own pull request: on the main code `base_commit`, with tree `tree`.
+
+    A replay that stopped after its pull request opened (30 Nov 2026: the old download step gave up on GitHub's
+    slow downloads) is started again with --resume; it picks up that pull request and its runs instead of opening
+    another. Any other pull request on the same branch is refused: its results would not be this replay's.
+    """
+    if _git(copy, "rev-parse", f"{head_commit}^1") != base_commit:
+        raise SystemExit(
+            "the open pull request was made on other main code: close it, or run without --resume"
+        )
+    if _git(copy, "rev-parse", f"{head_commit}^{{tree}}") != tree:
+        raise SystemExit(
+            "the open pull request holds other code than this replay's: close it, or run without --resume"
+        )
+    return head_commit
 
 
 PUBLISHED_RUNS = ("receipts-pr", "receipts-ai")  # receipts-publish.yml starts once when each of these ends
@@ -269,6 +341,7 @@ def run_on_copy(
     branch: str,
     base_files: dict[str, str] | None = None,
     on_current_main: bool = False,
+    resume: bool = False,
 ) -> dict[str, Any]:
     """Push the main code as of upstream `base`, open a pull request with tree `head_tree()`, and collect.
 
@@ -276,6 +349,8 @@ def run_on_copy(
     replayed pull request is closed afterwards, without merging. With
     `on_current_main`, the main code must already be exactly that code (pushed by
     another mode's replay of the same pull request): it is reused, never pushed.
+    With `resume` (and `on_current_main`), this replay's own open pull request is
+    picked up with its runs, when there is one (`picked_up`).
     """
     out.mkdir(parents=True, exist_ok=True)
     _git(copy, "fetch", "--quiet", "origin", "main")
@@ -295,11 +370,17 @@ def run_on_copy(
                            f"Replay: aiohttp's main code as of {base[:10]}")  # fmt: skip
         _git(copy, "push", "--quiet", "origin", f"{base_commit}:refs/heads/main")
     _wait_for(repo, "receipts-record.yml", base_commit)
-    head_commit = _git(copy, "commit-tree", head_tree(), "-p", base_commit, "-m", title)
-    _git(copy, "push", "--quiet", "--force", "origin", f"{head_commit}:refs/heads/{branch}")
-    url = _gh("pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title,
-              "--body", text).strip()  # fmt: skip
-    copy_number = url.rstrip("/").rsplit("/", 1)[-1]
+    open_now = _open_pull_request(repo, branch) if resume and on_current_main else None
+    if open_now is not None:
+        _git(copy, "fetch", "--quiet", "origin", branch)
+        head_commit = picked_up(copy, open_now["headRefOid"], base_commit, head_tree())
+        copy_number = str(open_now["number"])
+    else:
+        head_commit = _git(copy, "commit-tree", head_tree(), "-p", base_commit, "-m", title)
+        _git(copy, "push", "--quiet", "--force", "origin", f"{head_commit}:refs/heads/{branch}")
+        url = _gh("pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title,
+                  "--body", text).strip()  # fmt: skip
+        copy_number = url.rstrip("/").rsplit("/", 1)[-1]
     run = _wait_for(repo, "receipts-pr.yml", head_commit)
     # The AI job is a workflow of its own, started by the same pull request; switched off, its run ends
     # "skipped" and keeps no file.
@@ -326,7 +407,7 @@ def run_on_copy(
 
 
 def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, extra_tests: Path | None,
-           go: bool, on_current_main: bool = False) -> int:  # fmt: skip
+           go: bool, on_current_main: bool = False, resume: bool = False) -> int:  # fmt: skip
     number = entry["number"]
     # The pull request's base, as merged: the first parent of its merge commit (the main code it landed on).
     entry["base_sha_for_replay"] = _git(upstream, "rev-parse", f"{entry['merge_commit_sha']}^1")
@@ -365,7 +446,8 @@ def replay(entry: dict, mode: str, *, copy: Path, upstream: Path, repo: str, ext
     text = f"{body}\n\n---\nReplayed from aiohttp's merged pull request {number} ({mode} mode), for Receipts' proof."
     done = run_on_copy(copy=copy, repo=repo, base=steps["base"], head_tree=head_tree,
                        title=title or f"Pull request {number}", text=text, out=out,
-                       branch=f"replay-{number}-{mode}", on_current_main=on_current_main)  # fmt: skip
+                       branch=f"replay-{number}-{mode}", on_current_main=on_current_main,
+                       resume=resume)  # fmt: skip
     key = out / "answer-key"
     key.mkdir(exist_ok=True)
     for status, path in steps["kept_aside"]:
@@ -450,13 +532,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--on-current-main", action="store_true",
                         help="the copy's main code is already this pull request's base (pushed by another mode's "
                              "replay of it): reuse it, so the modes run side by side")  # fmt: skip
+    parser.add_argument("--resume", action="store_true",
+                        help="with --on-current-main: pick up this replay's own open pull request and its runs "
+                             "(a replay that stopped after its pull request opened)")  # fmt: skip
     args = parser.parse_args(argv)
     pool = {p["number"]: p for p in json.loads((DATA / "pr-pool.json").read_text())["pull_requests"]}
     if args.pull not in pool:
         print(f"pull request {args.pull} is not in the proof's pool")
         return 1
     return replay(pool[args.pull], args.mode, copy=args.copy, upstream=args.upstream, repo=args.repo,
-                  extra_tests=args.extra_tests, go=args.go, on_current_main=args.on_current_main)  # fmt: skip
+                  extra_tests=args.extra_tests, go=args.go, on_current_main=args.on_current_main,
+                  resume=args.resume)  # fmt: skip
 
 
 if __name__ == "__main__":

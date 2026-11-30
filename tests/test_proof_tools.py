@@ -33,6 +33,8 @@ import json
 import shutil
 import subprocess
 import sys
+import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -107,35 +109,60 @@ def test_the_replay_collects_only_after_both_publish_runs_have_finished():
     assert [r["displayTitle"] for r in only_checks] == [replay.publish_title("receipts-pr", sha)]
 
 
-def test_a_stalled_download_is_tried_again_and_a_missing_one_stops_the_replay(tmp_path):
-    # 30 Nov 2026: one "gh run download" stalled for good and held the whole queue of replays; stopped by hand, the
-    # replay went on without the run's files. Each try now has a time limit, and a required artifact must arrive.
-    calls = []
+def test_a_slow_download_is_waited_for_and_one_that_stands_still_is_cut(tmp_path):
+    # 30 Nov 2026: GitHub sent artifacts at about 55 KB/s, so a 38 MB artifact took about 12 minutes, and a time
+    # limit on the whole download cut every try. Now only a download that sends nothing for a while is cut.
+    # Real processes stand in for "gh api": one sends slowly but steadily, the other sends once and stands still.
+    sends_slowly = "import sys, time\nfor _ in range(6):\n    sys.stdout.buffer.write(b'x' * 10)\n    sys.stdout.flush()\n    time.sleep(0.4)"
+    slow = (sys.executable, "-c", sends_slowly)
+    assert replay._fetch("unused", tmp_path / "slow", stall_seconds=1, poll=0.1, command=slow) is True
+    assert (tmp_path / "slow").read_bytes() == b"x" * 60
+    sends_once = "import sys, time\nsys.stdout.buffer.write(b'x')\nsys.stdout.flush()\ntime.sleep(60)"
+    still = (sys.executable, "-c", sends_once)
+    started = time.monotonic()
+    assert replay._fetch("unused", tmp_path / "still", stall_seconds=1, poll=0.1, command=still) is False
+    assert time.monotonic() - started < 10
 
-    def stalls_once(command, **options):
-        calls.append(options["timeout"])
-        if len(calls) == 1:
-            raise subprocess.TimeoutExpired(command, options["timeout"])
-        folder = Path(command[command.index("-D") + 1])
-        folder.mkdir(parents=True)
-        (folder / "measure.json").write_text("{}")
-        return subprocess.CompletedProcess(command, 0)
 
-    assert (
-        replay._download("o/r", 1, "receipts-run", tmp_path / "a", required=True, download=stalls_once)
-        is True
-    )
-    assert calls == [180, 180] and (tmp_path / "a" / "measure.json").exists()
+def test_a_cut_download_is_made_again_and_a_missing_one_stops_the_replay(tmp_path):
+    tries = []
 
-    def never(command, **options):
-        return subprocess.CompletedProcess(command, 1)
+    def cut_once(path, target, *, stall_seconds):
+        tries.append((path, stall_seconds))
+        if len(tries) == 1:
+            target.write_bytes(b"PK half")  # what a cut download leaves
+            return False
+        with zipfile.ZipFile(target, "w") as packed:
+            packed.writestr("measure.json", "{}")
+        return True
 
-    with pytest.raises(RuntimeError, match="could not be downloaded in 3 tries"):
-        replay._download("o/r", 1, "receipts-run", tmp_path / "b", required=True, download=never)
-    # The AI job's file is not required when that job was switched off: one try, and the replay goes on.
-    assert (
-        replay._download("o/r", 1, "receipts-think", tmp_path / "c", required=False, download=never) is False
-    )
+    found = replay._download("o/r", 1, "receipts-run", tmp_path / "a", required=True, pause=0,
+                             artifact_id=lambda *_: 7, fetch=cut_once)  # fmt: skip
+    assert found is True and (tmp_path / "a" / "measure.json").exists()
+    assert tries == [("repos/o/r/actions/artifacts/7/zip", 120)] * 2
+    assert not (tmp_path / ".receipts-run.zip").exists()  # the archive is never left behind
+    with pytest.raises(RuntimeError, match="could not be downloaded in 4 tries"):
+        replay._download("o/r", 1, "receipts-run", tmp_path / "b", required=True, pause=0,
+                         artifact_id=lambda *_: 7, fetch=lambda *_, **__: False)  # fmt: skip
+    # The AI job keeps no file when it was switched off: nothing to download, and the replay goes on.
+    assert replay._download("o/r", 1, "receipts-think", tmp_path / "c", required=False, pause=0,
+                            artifact_id=lambda *_: None, fetch=cut_once) is False  # fmt: skip
+
+
+def test_a_replay_picks_up_only_its_own_open_pull_request(tmp_path):
+    # A replay started again with --resume picks up the pull request it opened before it stopped, but only when
+    # that pull request is on this main code and holds this replay's code (real git repositories).
+    copy = tmp_path / "copy"
+    base = _repo(copy, {"pkg/a.py": "A = 1\n"})
+    (copy / "pkg/a.py").write_text("A = 2\n")
+    _git(copy, "commit", "-q", "-am", "the replayed change")
+    head = _git(copy, "rev-parse", "HEAD")
+    tree = _git(copy, "rev-parse", "HEAD^{tree}")
+    assert replay.picked_up(copy, head, base, tree) == head
+    with pytest.raises(SystemExit, match="other main code"):
+        replay.picked_up(copy, head, head, tree)
+    with pytest.raises(SystemExit, match="other code than this replay's"):
+        replay.picked_up(copy, head, base, _git(copy, "rev-parse", f"{base}^{{tree}}"))
 
 
 def test_the_main_code_is_reused_only_when_it_is_exactly_the_pull_requests_base(tmp_path):
