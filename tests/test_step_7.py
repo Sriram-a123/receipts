@@ -306,6 +306,45 @@ def test_a_full_round_keeps_a_proven_test_and_asks_about_an_unmentioned_change(t
     assert "existing_tests" in agent.prompts[0] and "<material>" in agent.prompts[0]
 
 
+def test_two_tests_that_prove_the_same_difference_give_one_row_and_at_most_one_question(tmp_path):
+    # REAL (aiohttp's pull request 5313 replayed, 30 Nov 2026): two written tests failed on the old code with the
+    # same words and passed on the new; one was kept, the other dropped as its duplicate. Both got a row, and the
+    # developer was asked "Intended?" twice, though the pull request's title said exactly that.
+    did_not_warn = "Failed: DID NOT WARN. No warnings of type (<class 'DeprecationWarning'>,) were emitted."
+    second = NONE_TEST.replace("test_parse_none", "test_parse_none_again")
+    agent = StandInAgent([[
+        ("add_test", {"file": "tests/test_core.py", "code": NONE_TEST, "pins_down": "None gives ''.", "target": "c1"}),
+        ("add_test", {"file": "tests/test_core.py", "code": second, "pins_down": "None gives '' too.", "target": "c1"}),
+        ("check", {}),
+    ]])  # fmt: skip
+    runner = _runner(
+        {"test_parse_none": (None, own(did_not_warn)), "test_parse_none_again": (None, own(did_not_warn))}
+    )
+    small = [
+        {
+            "claims": [
+                {"claim": "parse(None) returns ''", "sentence": "parse now accepts None and returns ''."}
+            ]
+        },
+        {"rows": [{"row": 1, "said": False, "sentence": ""}]},
+    ]
+    writing, state = _writing(tmp_path, agent, runner, small)
+    writing.write_round(state)
+    result = writing.check_round(state)["writing"]
+    assert [k["test"] for k in result["kept"]] == ["test_parse_none"]
+    assert [d["reason"] for d in result["dropped"]] == ["another kept test has the same receipts"]
+    assert [row["test"] for row in result["table"]] == ["test_parse_none"]  # one row: the kept test's
+    question = (
+        "Before this change: Failed: DID NOT WARN. No warnings of type (<class 'DeprecationWarning'>,) were emitted."
+        " Now: passes (shown by test_parse_none). Intended?"
+    )
+    assert result["questions"] == [question]  # one question, and no doubled full stop
+    # The small call is told that the title's words count, and is given the title.
+    asked = writing.small_model.questions[-1]
+    assert "in its title, in its text, or in the issue it answers" in asked["instructions"]
+    assert asked["material"]["pull_request.title"] == "Accept None in parse"
+
+
 def test_a_test_failing_on_both_versions_becomes_one_question_only_after_the_screens(tmp_path):
     wrong = "def test_parse_none():\n    assert parse(None) == 'nothing'\n"
     add = (

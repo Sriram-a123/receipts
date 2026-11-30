@@ -300,8 +300,11 @@ class TestWriting:
             " ".join([self.evidence["pull"]["title"], self.evidence["pull"]["body"], self.evidence["issue"]])
         )
         answer = self.small_model.ask(
-            "For each row of this table of proven behaviour changes, say whether the pull request's text says this "
-            "change is intended, and quote the sentence that says so, word for word; quote nothing if it is not said.",
+            # The title counts: on aiohttp's 5313 (30 Nov 2026) the title said "Warn on naive datetime passed to
+            # last_modified", the text only "Fixes #5304", and asked about "the text" the model answered "not said".
+            "For each row of this table of proven behaviour changes, say whether the pull request says this change "
+            "is intended: in its title, in its text, or in the issue it answers. Quote the words that say so, word "
+            "for word (the title's words count); quote nothing if it is not said.",
             {"rows": {str(n): row for n, row in enumerate(rows, start=1)},
              "pull_request.title": self.evidence["pull"]["title"],
              "pull_request.text": self.evidence["pull"]["body"], "issue": self.evidence["issue"]},
@@ -370,9 +373,9 @@ class TestWriting:
                    if not decisions[c.name]["kept"]]  # fmt: skip
         closed_by_kept = {gap for gap, test in ws.closed.items() if test in {c.name for c in kept}}
         gaps_left = sum(1 for g in ws.gaps if g["id"] not in closed_by_kept)
-        rows = self._mark_rows(behaviour_rows(candidates, runs))
-        questions = [f"Before this change: {r['before']}. Now: {r['after']} (shown by {r['test']}). Intended?"
-                     for r in rows if not r["said"]]  # fmt: skip
+        rows = self._mark_rows(behaviour_rows(candidates, runs, kept_names={c.name for c in kept}))
+        questions = [f"Before this change: {r['before'].rstrip('.')}. Now: {r['after'].rstrip('.')}"
+                     f" (shown by {r['test']}). Intended?" for r in rows if not r["said"]]  # fmt: skip
         both = self._screen_both_fail(runs)
         if both:
             questions.append(both["question"])

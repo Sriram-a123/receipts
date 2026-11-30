@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -277,15 +278,23 @@ def _first_line(text: str | None) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "fails")[:200]
 
 
-def behaviour_rows(candidates: list[Candidate], runs: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+def behaviour_rows(
+    candidates: list[Candidate], runs: dict[str, dict[str, Any]], kept_names: Collection[str] = ()
+) -> list[dict[str, str]]:
     """7.4: every proven difference between the old and the new code, from the candidates' runs.
 
     Two kinds of proof: it fails at its own check on the old code and passes on
     the new (a change receipt's evidence); or it passes on the old code and fails
     on the new, at its check or with an error (the code now behaves
     differently; page 02: such a test is never deleted or quietly rewritten).
+
+    One row for each difference: two tests with the same "before" and the same
+    "after" prove the same thing, so one row stays, a kept test's (`kept_names`)
+    first. On aiohttp's pull request 5313 (30 Nov 2026) a kept test and a test
+    dropped as its duplicate each gave a row, and the developer was asked the
+    same question twice.
     """
-    rows = []
+    rows: list[dict[str, str]] = []
     for candidate in sorted(candidates, key=lambda c: c.name):
         run = runs.get(candidate.name, {})
         new, old = outcome_of(run.get("new", NO_RESULT)), outcome_of(run.get("old", NO_RESULT))
@@ -296,7 +305,12 @@ def behaviour_rows(candidates: list[Candidate], runs: dict[str, dict[str, Any]])
                 "before": _first_line(run.get("old")),
                 "after": _first_line(run.get("new")),
             })  # fmt: skip
-    return rows
+    first: dict[tuple[str, str], dict[str, str]] = {}
+    for row in sorted(
+        rows, key=lambda r: r["test"] not in kept_names
+    ):  # kept tests' rows first; the order kept
+        first.setdefault((row["before"], row["after"]), row)
+    return [row for row in rows if first[(row["before"], row["after"])] is row]
 
 
 def both_fail(candidates: list[Candidate], runs: dict[str, dict[str, Any]]) -> list[Candidate]:
