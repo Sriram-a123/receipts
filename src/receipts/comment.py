@@ -300,7 +300,9 @@ def _tests_part(run: Any, context: Context) -> list[str]:
         reason = prose(
             writing.get("reason") or (run.think or {}).get("reason") or "the AI steps did not run", 300
         )
-        lines.append(f"Written tests: none. {reason.rstrip('.')}.")
+        # The reason starts a sentence of its own after "Written tests: none.", so its first letter is a capital.
+        sentence = reason.rstrip(".")
+        lines.append(f"Written tests: none. {sentence[:1].upper()}{sentence[1:]}.")
     gaps = measure.get("gaps", [])
     not_caught = [
         g for g in gaps if g.get("kind") == "planted bug not caught" and g.get("outcome") == "not caught"

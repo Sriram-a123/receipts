@@ -18,6 +18,7 @@ WHAT is tested, and WHY
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,9 @@ pytest.importorskip("langgraph")
 
 from receipts.ai.job import JobInputs, JobParts, linked_issue, run_ai_job, writing_wanted
 from receipts.ai.model import Budget, ClaudeModel, ModelError, StandInModel
+from receipts.comment import Context, render
 from receipts.notes import NotesRules
+from receipts.publish import load_run
 from receipts.settings import BoxSettings, Settings
 
 TOWNCRIER = """[tool.towncrier]
@@ -188,3 +191,32 @@ def test_size_limit_comes_from_the_settings():
     base = {"caused": [], "changed_lines_of_code": 50, "measure": {"gaps": [{"line": 1}]}}
     assert writing_wanted(base, size_limit=40)[1] == "the pull request changes 50 lines of code, more than 40"
     assert writing_wanted({**base, "measure": {"switched_off": True}})[0] is False
+
+
+def test_a_step_not_run_is_named_once_in_the_comment(tmp_path):
+    """A step that did not run says why in its own words, and the comment names the step once.
+
+    Live on the demo copy, in dry mode (30 Nov 2026), the comment read "Release note: the release note: real model
+    calls are switched off ...": the AI job put the step's name in front of the reason, and every place that shows a
+    reason already names its step. The four-line comment is rendered here from this job's own result, as the
+    publisher renders it from think.json.
+    """
+    model = ClaudeModel(model="claude-sonnet-5-5", max_budget_usd=0.5)  # real calls not allowed
+    result = run_ai_job(_inputs(tmp_path / "job"), _parts(model), real_calls=False)
+    reason = "real model calls are switched off until the way to test them is agreed"
+    assert result["note"] == {"status": "not run", "reason": reason}
+    fixtures = Path(__file__).parent / "fixtures"
+    run_dir = tmp_path / "run-files"
+    run_dir.mkdir()
+    shutil.copyfile(fixtures / "publish" / "choice_setter.json", run_dir / "choice.json")
+    shutil.copyfile(fixtures / "sample_last_modified" / "junit.xml", run_dir / "chosen.xml")
+    (run_dir / "investigation.json").write_text(json.dumps({"failures": []}))
+    (run_dir / "measure.json").write_text(json.dumps({"grade": "all the tests together catch 1 of 1 planted bugs",
+                                                      "gaps": [], "planted": []}))  # fmt: skip
+    think_dir = tmp_path / "think"
+    think_dir.mkdir()
+    (think_dir / "think.json").write_text(json.dumps({**result, "status": "ran"}))
+    body = render(load_run(run_dir, think_dir), Context(run_url="https://github.com/o/r/actions/runs/1",
+                                                        head_sha="3f9c2ab" + "0" * 33))  # fmt: skip
+    assert f"- **Release note:** {reason}." in body
+    assert "the release note: real model calls" not in body

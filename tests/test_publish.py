@@ -364,3 +364,14 @@ def test_the_earlier_comment_is_found_on_any_page(monkeypatch):
 
     monkeypatch.setattr(publish_module.subprocess, "run", fake_run)
     assert publish_module.existing_comment("o/r", 7)["id"] == 555  # before: only the first 100 were read
+
+
+def test_written_tests_none_is_followed_by_a_sentence(tmp_path):
+    """The reason after "Written tests: none." starts a sentence of its own, so it starts with a capital letter."""
+    run_dir = _run_dir(tmp_path, BROKEN, [_caused()])
+    reason = "real model calls are switched off until the way to test them is agreed"
+    think = {"status": "ran", "real_calls": False, "writing": {"status": "not run", "reason": reason}}
+    body = render(load_run(run_dir, _with_think(tmp_path, think)), _context())
+    assert (
+        "Written tests: none. Real model calls are switched off until the way to test them is agreed." in body
+    )

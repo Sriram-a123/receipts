@@ -231,12 +231,18 @@ def _note(inputs: JobInputs, parts: JobParts, evidence: dict[str, Any], table: l
     )
 
 
-def _guarded(name: str, action: Callable[[], Any], fallback: Callable[[str], Any]) -> Any:
-    """Run one AI step; a model problem becomes a recorded "not run", never a crash of the job."""
+def _guarded(action: Callable[[], Any], fallback: Callable[[str], Any]) -> Any:
+    """Run one AI step; a model problem becomes a recorded "not run", never a crash of the job.
+
+    The reason recorded is the problem alone. The step is known from where its result is kept (its own key in
+    think.json), and every place that shows a reason already names its step: with the step's name in the reason
+    too, the comment read "Release note: the release note: real model calls are switched off ..." (live, 30 Nov
+    2026).
+    """
     try:
         return action()
     except ModelError as error:
-        return fallback(f"{name}: {error}")
+        return fallback(str(error))
 
 
 def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
@@ -267,7 +273,6 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
         if not evidence["failures"] or not parts_on.explanations or not parts_on.failures:
             return {"explanations": []}
         explanations = _guarded(
-            "explaining failures",
             lambda: parts.explain(evidence),
             lambda reason: [
                 {"test": f["test"], "status": "not run", "reason": reason} for f in evidence["failures"]
@@ -280,7 +285,6 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
         if not evidence["writing_wanted"]:
             return {"writing": {"status": "not needed", "reason": evidence["tests_reason"]}}
         return _guarded(
-            "writing tests",
             lambda: parts.write_round(state),
             lambda reason: {"writing": {**state.get("writing", {}), "status": "not run", "reason": reason}},
         )
@@ -290,7 +294,6 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
         if writing.get("status") in ("not needed", "not run"):
             return {"gaps_left": 0, "budget_left": parts.budget.left()}
         update = _guarded(
-            "checking tests",
             lambda: parts.check_round(state),
             lambda reason: {"writing": {**writing, "status": "not run", "reason": reason}, "gaps_left": 0},
         )
@@ -307,7 +310,6 @@ def build_steps(inputs: JobInputs, parts: JobParts) -> dict[str, Callable[[dict[
             }
         table = state.get("writing", {}).get("table", [])
         note = _guarded(
-            "the release note",
             lambda: _note(inputs, parts, state["evidence"], table),
             lambda reason: {"status": "not run", "reason": reason},
         )
