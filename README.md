@@ -73,5 +73,29 @@ MIT. The copy of aiohttp keeps aiohttp's own Apache-2.0 licence.
 ## The proof's results
 
 <!-- proof-results:start -->
-No results yet. The proof runs after the way to test the AI parts with Claude is agreed; the groups of pull requests were fixed before any run (`proof/data/split.json`).
+### Five pull requests, three sets of tests
+
+Five merged aiohttp pull requests, drawn by a fixed seed before any run (`proof/data/split.json`), each replayed three times on a copy of aiohttp: with the author's own tests, with Receipts writing the tests (the author's tests and note held back), and with the tests plain Claude Code wrote for the same change. The planted bugs are the same in all three; a bug counts for a set of tests when one of that set's own tests catches it, or the existing tests already do.
+
+| Pull request | Planted bugs | Existing tests alone | With the author's tests | With Receipts' tests | With plain Claude's tests |
+|---|---|---|---|---|---|
+| 13001 | 4 | 4 of 4 | 4 of 4 (1 test(s)) | 4 of 4 (wrote 1, kept 1) | 4 of 4 (1 test(s)) |
+| 13176 | 1 | 0 of 1 | 0 of 1 (1 test(s)) | 0 of 1 (wrote 5, kept 0) | 0 of 1 (3 test(s)) |
+| 13393 | 36 | 23 of 36 | 29 of 36 (21 test(s)) | 23 of 36 (wrote 11, kept 1) | 23 of 36 (it wrote no tests) |
+| 13509 | 15 | 1 of 15 | 15 of 15 (9 test(s)) | no tests: a test fails because of this change: that failure comes first, and the writing waits | 13 of 15 (2 test(s)) |
+| 13821 | 8 | 2 of 8 | 6 of 8 (14 test(s)) | no tests: a test fails because of this change: that failure comes first, and the writing waits | 4 of 8 (3 test(s)) |
+
+| Pull request | The author's note | Receipts' note | AI cost: Receipts | AI cost: plain Claude | Tests Receipts ran | Failures it missed | Minutes to its comment |
+|---|---|---|---|---|---|---|---|
+| 13001 | bugfix | drafted (bugfix) | $0.22 | $0.08 | 198 of 4,551 | 0 | 19 |
+| 13176 | feature | drafted (bugfix) | $0.63 | $0.06 | 2,639 of 4,584 | 0 | 23 |
+| 13393 | breaking, bugfix | drafted (bugfix) | $1.16 | $0.09 | 4,728 of 4,728 | 0 | 38 |
+| 13509 | bugfix | none drafted | $0.04 | $0.10 | 2,331 of 4,690 | 0 | 20 |
+| 13821 | bugfix | none drafted | $0.03 | $0.07 | 4,842 of 4,842 | 0 | 11 |
+
+Why Receipts wrote no tests on 13509 and 13821: there the author's pull request also changed existing tests, in the same files as the tests that failed: 13509 (tests/test_multipart.py); 13821 (tests/test_web_request.py). Those changes are held back with the author's other tests, so the old tests fail on the change. Receipts reported the failure and, by its rule that a failure caused by the change comes first, wrote no tests.
+
+Worked out from the saved replays by `proof/compare.py`.
+
+The whole proof (the 99 pull requests of `proof/data/split.json`) has not been run yet; the groups were fixed before any run.
 <!-- proof-results:end -->
