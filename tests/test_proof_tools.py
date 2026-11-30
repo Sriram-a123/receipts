@@ -502,6 +502,21 @@ def test_a_pull_request_being_replayed_again_is_reported_from_its_earlier_result
     assert compare.one(results, 13001)["status"] == "the hidden replay is missing"
 
 
+def test_an_ai_job_that_was_stopped_is_reported_as_that(tmp_path):
+    # 30 Nov 2026, aiohttp's pull request 13176 replayed again: the AI job was still running after 67 minutes and was
+    # stopped; it kept no result file. The row must say so, not "did not run". (The REAL results of 13509, with the
+    # AI job's file taken away and the replay's record saying how the job ended.)
+    results = tmp_path / "results"
+    shutil.copytree(FIXTURES / "comparison_13509", results)
+    shutil.rmtree(results / "13509-hidden" / "receipts-think")
+    record = results / "13509-hidden" / "replay.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "ai_conclusion": "cancelled"}))
+    row = compare.one(results, 13509)
+    assert row["planted"]["receipts"]["written"] is None
+    assert row["planted"]["receipts"]["status"] == "the AI job ended as cancelled"
+    assert "| no tests: the AI job ended as cancelled |" in compare.markdown([row])
+
+
 def test_plain_claudes_tests_are_counted_whatever_their_shape():
     # REAL lines of the tests plain Claude wrote on 30 Nov 2026 (four of its seven): a plain function, an async
     # one, and two async methods of a test class. Counting only "+def test" at the start of a line found one.

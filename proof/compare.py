@@ -101,13 +101,14 @@ def _one(replays: Path, results: Path, number: int) -> dict[str, Any]:
     planted = [p for p in measure.get("planted", []) if p.get("outcome") in COUNTED]
     existing = sum(1 for p in planted if p["outcome"] in CAUGHT)
     wrote = writing.get("status") == "ran"
+    # When the AI job itself did not end well (stopped, timed out, failed), say that, not just "did not run".
+    ended = (_json(hidden / "replay.json", {}) or {}).get("ai_conclusion")
+    not_run = f"the AI job ended as {ended}" if ended not in (None, "success", "skipped") else "did not run"
     row["planted"] = {
         "total": len(planted),
         "existing": existing,
         "receipts": {
-            "status": "wrote tests"
-            if wrote
-            else (writing.get("reason") or think.get("reason") or "did not run"),
+            "status": "wrote tests" if wrote else (writing.get("reason") or think.get("reason") or not_run),
             "written": writing.get("written") if wrote else None,
             "kept": len(writing.get("kept", [])) if wrote else None,
             "caught": (writing.get("planted") or {}).get("after", existing) if wrote else None,
