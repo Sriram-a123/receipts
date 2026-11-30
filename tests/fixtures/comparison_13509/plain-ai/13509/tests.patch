@@ -1,0 +1,3 @@
++    async def test_read_chunk_base64_aligned_to_quartets(self, size: int) -> None:
++    async def test_read_base64_multiline_decode(self) -> None:
+     async def test_decode_with_content_encoding_deflate(self) -> None:

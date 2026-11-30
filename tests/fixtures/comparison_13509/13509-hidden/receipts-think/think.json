@@ -1,0 +1,17 @@
+{
+ "status": "ran",
+ "cost_usd": 0.0428,
+ "cost_by_step": {
+  "explain_failures": 0.0301,
+  "write_note": 0.0127
+ },
+ "writing": {
+  "status": "not needed",
+  "reason": "a test fails because of this change: that failure comes first, and the writing waits"
+ },
+ "note": {
+  "status": "drafted",
+  "type": "bugfix",
+  "text": "Fixed edge cases in the handling of base64 content in multipart data."
+ }
+}

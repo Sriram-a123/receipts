@@ -13,6 +13,9 @@ WHAT is tested, and WHY
       the checks' when the AI job was switched off.
     - Side by side: a mode reuses the main code only when it is exactly the pull
       request's base (real git repositories).
+    - The comparison: the author's, Receipts' and plain Claude's tests are counted
+      on the same planted bugs (REAL results of one pull request), and a missing
+      replay is reported.
     - Scoring reads saved replays (REAL JUnit reports of aiohttp's tests) and
       counts safety, savings, planted bugs and notes; a pull request that was not
       replayed is reported, never dropped.
@@ -37,6 +40,7 @@ import pytest
 PROOF = Path(__file__).parent.parent / "proof"
 sys.path.insert(0, str(PROOF))
 
+import compare
 import plain_ai
 import replay
 import results_table
@@ -370,6 +374,32 @@ def test_scores_for_the_pilot_and_the_hidden_bug_group(tmp_path):
     assert totals["comments_arrived"] == "1 of 1"
     assert totals["median_minutes_to_mark"] == 4.0 and totals["median_minutes_to_comment"] == 11.0
     assert totals["hidden_bugs_locked_in_without_question"] == "1 of 1"
+
+
+def test_the_three_sets_of_tests_are_counted_on_the_same_planted_bugs():
+    # REAL results of aiohttp's pull request 13509 (30 Nov 2026; fixtures/comparison_13509/NOTICE.md): 16 planted
+    # bugs; the author's 9 tests and plain Claude's 2 tests each bring the caught bugs to 15; Receipts wrote no
+    # tests, because the change broke a test and that failure comes first.
+    row = compare.one(FIXTURES / "comparison_13509", 13509)
+    planted = row["planted"]
+    assert (planted["total"], planted["existing"]) == (16, 14)
+    assert planted["author"] == {"tests": 9, "caught": 15, "fail_before_pass_after": 2}
+    assert planted["plain_claude"]["tests"] == 2 and planted["plain_claude"]["caught"] == 15
+    assert planted["receipts"]["written"] is None
+    assert planted["receipts"]["status"].startswith("a test fails because of this change")
+    assert row["note"]["authors_files"] == ["13509.bugfix.rst"] and row["note"]["receipts_type"] == "bugfix"
+    assert row["cost_usd"]["plain_claude"] == pytest.approx(0.0977, abs=0.0001)
+    assert row["plain_claude_wrote_tests"] is True
+    line = compare.markdown([row]).splitlines()[-1]
+    assert line.startswith(
+        "| 13509 | 16 | 14 of 16 | 15 of 16 (9 test(s)) | no tests: a test fails because of this change"
+    )
+    assert line.endswith("| 15 of 16 (2 test(s)) |")
+    # A pull request whose replays are not there is reported, never left out.
+    assert compare.one(FIXTURES / "comparison_13509", 13001) == {
+        "pull": 13001,
+        "status": "the hidden replay is missing",
+    }
 
 
 def test_plain_claudes_tests_are_counted_whatever_their_shape():
