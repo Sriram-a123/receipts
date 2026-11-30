@@ -42,6 +42,7 @@ EXAMPLE (page 02's example)
 
 from __future__ import annotations
 
+import ast
 import math
 import random
 import re
@@ -179,13 +180,47 @@ def own_test_results(
 # ---------------------------------------------------------------- 6.2 plant bugs in the changed lines
 
 
+def annotation_spans(source: str) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+    """Where the file's type annotations are: ((line, column), (end line, end column)) of each, lines from 1.
+
+    The annotations of a function's parameters and of its result, and of an annotated assignment. An edit there
+    changes what a type checker reads, not what the code does when it runs, so no test can be expected to notice it.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    found: list[ast.expr] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            arguments = node.args
+            every = [
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+                arguments.vararg,
+                arguments.kwarg,
+            ]
+            found += [a.annotation for a in every if a is not None and a.annotation is not None]
+            if node.returns is not None:
+                found.append(node.returns)
+        elif isinstance(node, ast.AnnAssign):
+            found.append(node.annotation)
+    return [((n.lineno, n.col_offset), (n.end_lineno or n.lineno, n.end_col_offset or 0)) for n in found]
+
+
 def candidate_edits(source: str, lines: set[int]) -> list[tuple[str, int, int]]:
-    """(operator, occurrence, line) for every edit cosmic-ray can make that starts on one of the lines."""
+    """(operator, occurrence, line) for every edit cosmic-ray can make that starts on one of the lines.
+
+    Edits inside a type annotation are left out (annotation_spans): on the demo copy's pull request 4 (30 Nov 2026)
+    one of two planted bugs turned "| None" into "// None" in a parameter's annotation, which no test can catch.
+    """
     import cosmic_ray.plugins  # the optional "measure" group
     from cosmic_ray.ast import ast_nodes, get_ast
 
     module = get_ast(source)
     nodes = list(ast_nodes(module))
+    annotations = annotation_spans(source)
     found = []
     for name in sorted(cosmic_ray.plugins.operator_names()):
         operator_class = cosmic_ray.plugins.get_operator(name)
@@ -195,7 +230,8 @@ def candidate_edits(source: str, lines: set[int]) -> list[tuple[str, int, int]]:
         occurrence = 0
         for node in nodes:
             for start, _end in operator.mutation_positions(node):
-                if start[0] in lines:
+                position = (start[0], start[1])
+                if start[0] in lines and not any(first <= position < last for first, last in annotations):
                     found.append((name, occurrence, start[0]))
                 occurrence += 1
     return found
@@ -245,26 +281,54 @@ def plan_planted_bugs(
 # ---------------------------------------------------------------- 6.3 run the tests against each bug
 
 
-def runners_by_line(
-    coverage_file: Path, changed_lines: dict[str, list[int]], root: Path | None = None
-) -> dict[str, dict[int, set[str]]]:
-    """For each changed line, the tests that ran it (from step 4's per-test coverage)."""
-    found: dict[str, dict[int, set[str]]] = {path: {} for path in changed_lines}
+@dataclass
+class LineRuns:
+    """What step 4's per-test coverage says about the changed lines.
+
+    by_line: for each changed line, the tests that ran it.
+    at_load: the changed lines that ran, but in no test: they ran while the file was being loaded (a decorator, a
+             class's or a module's own statement, a default value). Every test that uses the file depends on them.
+    by_file: for each changed file, every test that ran any line of it.
+    per_test: whether the coverage was recorded per test at all (False: the run kept no test names).
+    """
+
+    by_line: dict[str, dict[int, set[str]]]
+    at_load: dict[str, set[int]]
+    by_file: dict[str, set[str]]
+    per_test: bool
+
+
+def line_runs(coverage_file: Path, changed_lines: dict[str, list[int]], root: Path | None = None) -> LineRuns:
+    """Read step 4's per-test coverage for the changed lines (see LineRuns)."""
+    runs = LineRuns({path: {} for path in changed_lines}, {path: set() for path in changed_lines},
+                    {path: set() for path in changed_lines}, per_test=False)  # fmt: skip
     if not coverage_file.exists():
-        return found
+        return runs
     data = CoverageData(str(coverage_file))
     data.read()
+    runs.per_test = any(context_to_node_id(context) for context in data.measured_contexts())
     measured = relative_measured(data, root or Path.cwd())
     for path, lines in changed_lines.items():
         if path not in measured:
             continue
         wanted = set(lines)
         for line, contexts in data.contexts_by_lineno(measured[path]).items():
-            if line in wanted:
-                tests = {t for t in map(context_to_node_id, contexts) if t}
-                if tests:
-                    found[path].setdefault(line, set()).update(tests)
-    return found
+            tests = {t for t in map(context_to_node_id, contexts) if t}
+            runs.by_file[path].update(tests)
+            if line not in wanted:
+                continue
+            if tests:
+                runs.by_line[path].setdefault(line, set()).update(tests)
+            elif contexts:
+                runs.at_load[path].add(line)
+    return runs
+
+
+def runners_by_line(
+    coverage_file: Path, changed_lines: dict[str, list[int]], root: Path | None = None
+) -> dict[str, dict[int, set[str]]]:
+    """For each changed line, the tests that ran it (from step 4's per-test coverage)."""
+    return line_runs(coverage_file, changed_lines, root).by_line
 
 
 # RunTests: run these tests on the code as it is now, within a time limit in seconds;
@@ -293,16 +357,39 @@ def run_planted_bugs(
     durations: dict[str, float] | None = None,
     seconds_in_all: float = SECONDS_IN_ALL,
     clock: Callable[[], float] = time.monotonic,
+    at_load: dict[str, set[int]] | None = None,
+    tests_of_file: dict[str, set[str]] | None = None,
+    already_failing: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """Each bug, one at a time, in the checked-out code; the original text is always put back."""
+    """Each bug, one at a time, in the checked-out code; the original text is always put back.
+
+    Which tests a bug is run against:
+    - the tests that ran its line (lines_to_tests);
+    - for a line that ran only while its file was being loaded (`at_load`: a decorator, a module's own statement),
+      every test that ran any line of that file (`tests_of_file`): they all depend on it. 30 Nov 2026: such a bug
+      was reported as "no test runs this line" (aiohttp's pull request 13176: its one planted bug removed a
+      "@property"), so no test could ever be credited with catching it;
+    - never a test that already fails without the bug (`already_failing`, step 4's failures): it fails with the
+      bug too, and that says nothing about the bug. 30 Nov 2026: on a pull request whose change broke 4 tests, those
+      4 "caught" its planted bug.
+    """
     started = clock()
     results = []
     for bug in bugs:
         entry = asdict(bug)
-        tests = sorted(lines_to_tests.get(bug.path, {}).get(bug.line, set()))
+        runners = set(lines_to_tests.get(bug.path, {}).get(bug.line, set()))
+        if not runners and bug.line in (at_load or {}).get(bug.path, set()):
+            runners = set((tests_of_file or {}).get(bug.path, set()))
+            entry["ran_at_load"] = True
+        failing = sorted(runners & set(already_failing))
+        tests = sorted(runners - set(already_failing))
         entry["tests"] = tests
-        if not tests:
+        if failing:
+            entry["already_failing"] = failing
+        if not runners:
             entry.update(outcome=NOT_RUN_NO_TEST, caught_by=[])
+        elif not tests:  # only tests that already fail run this line: no test can show the bug
+            entry.update(outcome=NOT_CAUGHT, caught_by=[])
         elif clock() - started > seconds_in_all:
             entry.update(outcome=NOT_RUN_LIMIT, caught_by=[])
         else:

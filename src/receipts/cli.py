@@ -774,11 +774,11 @@ def _measure(args: argparse.Namespace) -> int:
     from receipts.measure import (
         NOT_RUN_LIMIT,
         gaps_and_grade,
+        line_runs,
         own_test_ids,
         own_test_results,
         plan_planted_bugs,
         run_planted_bugs,
-        runners_by_line,
         time_limit,
     )
     from receipts.record import read_durations
@@ -839,11 +839,27 @@ def _measure(args: argparse.Namespace) -> int:
 
     own = own_test_results(own_ids, _results_by_test(args.run_dir / "chosen.xml", own_ids), run_on_old)
 
-    # 6.2 and 6.3: planted bugs in the changed lines, each run against the tests that ran its line.
+    # 6.2 and 6.3: planted bugs in the changed lines, each run against the tests that ran its line (for a line
+    # that ran only while its file was loaded: against every test that used the file), never against a test that
+    # already fails in step 4's run.
+    runs = line_runs(args.run_dir / "chosen.coverage", changed_lines)
+    lines = runs.by_line
+    if changed_lines and not runs.per_test:
+        # Without the tests' names in the coverage, every changed line would read "no test runs this line" and
+        # every planted bug "not caught": false statements (30 Nov 2026, the replays of aiohttp's older versions,
+        # whose own pytest settings do not record coverage per test). Say what is true, and plant nothing.
+        grade = ("the tests could not be graded: this run's coverage was not recorded per test"
+                 " (add --cov-context=test to [box] pytest_args in .github/receipts.toml)")  # fmt: skip
+        result = {"own_tests": own, "planted": [], "candidates": 0, "sampled": False, "gaps": [], "grade": grade,
+                  "no_per_test_coverage": True}  # fmt: skip
+        out.write_text(json.dumps(result, indent=1) + "\n")
+        print(f"step 6: {grade}")
+        return 0
     bugs, candidates, sampled = plan_planted_bugs(sources, changed_lines, project.limits.planted_bugs)
-    lines = runners_by_line(args.run_dir / "chosen.coverage", changed_lines)
     run_new = box_tests_runner(box_cli, workdir, reruns)
-    planted = run_planted_bugs(bugs, workdir, lines, run_new, durations=durations)
+    failing = {f["test"] for f in failures_from_report(chosen_report)} if chosen_report.exists() else set()
+    planted = run_planted_bugs(bugs, workdir, lines, run_new, durations=durations, at_load=runs.at_load,
+                               tests_of_file=runs.by_file, already_failing=failing)  # fmt: skip
     sampled = sampled or any(p["outcome"] == NOT_RUN_LIMIT for p in planted)
     gaps, grade = gaps_and_grade(changed_lines, lines, planted, own, sources)
     result = {

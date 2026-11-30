@@ -13,10 +13,18 @@ WHAT is tested, and WHY
     - The pull request's own tests: found from the changed lines of test files,
       and judged by "fails at its own check before, passes after".
     - The gaps and the one-sentence grade.
+    - What a planted bug is run against: no bug is planted inside a type
+      annotation (REAL aiohttp lines); a bug on a line that ran only while its
+      file was loaded is run against every test that used the file (REAL
+      coverage); a test that already fails is never counted as catching a bug
+      (REAL results of aiohttp's pull request 13509).
+    - Coverage that was not recorded per test is told apart from "no test runs
+      this line".
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -29,7 +37,9 @@ from receipts.measure import (
     NOT_CAUGHT,
     NOT_RUN_LIMIT,
     NOT_RUN_NO_TEST,
+    candidate_edits,
     gaps_and_grade,
+    line_runs,
     outcome_of,
     own_test_ids,
     own_test_results,
@@ -98,6 +108,92 @@ def test_a_line_no_test_runs_is_not_run_and_the_time_limit_stops_the_rest(tmp_pa
         seconds_in_all=60, clock=lambda: next(ticks),
     )  # fmt: skip
     assert [r["outcome"] for r in results] == [NOT_RUN_NO_TEST, NOT_CAUGHT, NOT_RUN_LIMIT]
+
+
+def test_no_bug_is_planted_inside_a_type_annotation():
+    # REAL lines of aiohttp's web_response.py. Line 260 is a parameter's annotation and nothing else:
+    # "self, value: int | float | datetime.datetime | str | None". On the demo copy's pull request 4 (30 Nov 2026) a
+    # bug planted on that line turned "| None" into "// None", which no test can be expected to catch.
+    assert SOURCE.splitlines()[259].strip() == "self, value: int | float | datetime.datetime | str | None"
+    assert candidate_edits(SOURCE, {260}) == []
+    # A default value on an annotated parameter is still code that runs: line 94 is "status: int = 200,".
+    assert SOURCE.splitlines()[93].strip() == "status: int = 200,"
+    assert {name for name, _, _ in candidate_edits(SOURCE, {94})} == {"core/NumberReplacer"}
+
+
+def test_lines_that_ran_only_while_the_file_was_loaded_are_told_apart():
+    # REAL per-test coverage of aiohttp's 12 last_modified tests. The decorator and "def" lines of the property
+    # (250, 251, 258 to 261) ran, but in no test: they ran when the file was loaded.
+    runs = line_runs(SAMPLE / "coverage.sqlite", {PATH: list(range(250, 263))})
+    assert runs.per_test
+    assert runs.at_load[PATH] == {250, 251, 258, 259, 260, 261}
+    assert 262 in runs.by_line[PATH] and 258 not in runs.by_line[PATH]
+    assert len(runs.by_file[PATH]) == 12  # every test that ran any line of the file
+    assert runners_by_line(SAMPLE / "coverage.sqlite", {PATH: [262]}) == {
+        PATH: {262: runs.by_line[PATH][262]}
+    }
+
+
+def test_coverage_that_was_not_recorded_per_test_is_told_apart(tmp_path):
+    # A coverage file made by coverage.py itself, with no test names in it: the older aiohttp versions replayed on
+    # 30 Nov 2026 recorded theirs this way, and every changed line then read "no test runs this line".
+    import runpy
+
+    import coverage
+
+    module = tmp_path / "plain.py"
+    module.write_text("VALUE = 1\n")
+    recorder = coverage.Coverage(data_file=str(tmp_path / "plain.coverage"), include=[str(module)])
+    recorder.start()
+    runpy.run_path(str(module))
+    recorder.stop()
+    recorder.save()
+    runs = line_runs(tmp_path / "plain.coverage", {"plain.py": [1]}, root=tmp_path)
+    assert not runs.per_test and runs.by_line == {"plain.py": {}}
+
+
+def test_a_bug_on_a_line_run_at_load_meets_every_test_of_its_file(tmp_path):
+    (tmp_path / "aiohttp").mkdir()
+    shutil.copyfile(SAMPLE / PATH, tmp_path / PATH)
+    bugs, _, _ = plan_planted_bugs({PATH: SOURCE}, {PATH: [262]})
+    asked = []
+    runs = line_runs(SAMPLE / "coverage.sqlite", {PATH: [258]})
+    results = run_planted_bugs(
+        [type(bugs[0])(**{**bugs[0].__dict__, "line": 258})], tmp_path, runs.by_line,
+        lambda tests, limit: asked.append(tests) or {"failed": tests[:1], "timed_out": False},
+        at_load=runs.at_load, tests_of_file=runs.by_file,
+    )  # fmt: skip
+    # Before: "no test runs this line", and no test was run (aiohttp's pull request 13176, a removed "@property").
+    assert results[0]["outcome"] == CAUGHT and results[0]["ran_at_load"] is True
+    assert asked == [sorted(runs.by_file[PATH])] and len(asked[0]) == 12
+
+
+def test_a_test_that_already_fails_never_catches_a_planted_bug(tmp_path):
+    # REAL results of aiohttp's pull request 13509 with the author's tests held back: 4 tests failed in step 4's run
+    # (2 because of the change), and step 6 then counted 14 of 16 planted bugs as caught, 13 of them only by tests
+    # that were failing anyway. Three of those bugs, with the tests that ran their lines and the ones that failed.
+    recorded = json.loads((SAMPLE.parent / "planted_13509_hidden.json").read_text())
+    failing = set(recorded["failing_in_step_4"])
+    (tmp_path / "aiohttp").mkdir()
+    shutil.copyfile(SAMPLE / PATH, tmp_path / PATH)
+    bugs, _, _ = plan_planted_bugs({PATH: SOURCE}, {PATH: SETTER_LINES})
+    by_line = {bug.line: entry for bug, entry in zip(bugs, recorded["planted"], strict=True)}
+    asked = []
+
+    def run_tests(tests, limit):  # the recorded run: exactly the recorded tests fail, of those that are run
+        asked.append(set(tests))
+        entry = recorded["planted"][len(asked) - 1]  # the first two bugs are run, in order; the third is not
+        return {"failed": sorted(set(entry["caught_by"]) & set(tests)), "timed_out": False}
+
+    results = run_planted_bugs(bugs, tmp_path, {PATH: {line: set(e["tests"]) for line, e in by_line.items()}},
+                               run_tests, already_failing=failing)  # fmt: skip
+    # Line 370 of the pull request: 102 tests ran it, and only the 2 failing ones "caught" its bug: not caught.
+    # Line 378: every test that ran it failed with the bug: caught, by tests that pass without it.
+    # Line 395: only the 2 failing tests ran it: nothing can show the bug, and nothing is run.
+    assert [r["outcome"] for r in results] == [NOT_CAUGHT, CAUGHT, NOT_CAUGHT]
+    assert all(not (tests & failing) for tests in asked) and len(asked) == 2
+    assert [len(r["tests"]) for r in results] == [100, 100, 0]
+    assert results[0]["already_failing"] == sorted(failing & set(recorded["planted"][0]["tests"]))
 
 
 def test_own_tests_are_found_from_changed_lines_of_test_files():
